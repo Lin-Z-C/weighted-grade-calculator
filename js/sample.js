@@ -93,6 +93,7 @@ export function createBlankCourse(id, firstAssessmentId, secondAssessmentId) {
     name: '新课程',
     credits: '3',
     target: '',
+    simple: false,
     assessments: [
       { id: firstAssessmentId, name: '平时', weight: '40', score: '' },
       { id: secondAssessmentId, name: '期末', weight: '60', score: '' },
