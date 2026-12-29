@@ -63,10 +63,10 @@
         <span class="save-state" id="saveStatus" title="数据自动保存在当前浏览器本地">
           <span class="save-dot" aria-hidden="true"></span><span id="saveText">已自动保存</span>
         </span>
-        <button type="button" class="btn btn-quiet btn-header" id="importBtn" title="导入 JSON 备份或 CSV 成绩表" aria-label="导入成绩文件">
+        <button type="button" class="btn btn-quiet btn-header" id="importBtn" title="导入 JSON 备份、CSV / TSV 或 Excel（.xlsx）成绩表" aria-label="导入成绩文件">
           <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入</span>
         </button>
-        <input type="file" id="importFile" accept=".json,.csv,.tsv,.txt,application/json,text/csv,text/tab-separated-values,text/plain" hidden>
+        <input type="file" id="importFile" accept=".json,.csv,.tsv,.txt,.xlsx,.xls,application/json,text/csv,text/tab-separated-values,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden>
         <button type="button" class="icon-btn header-icon" id="importHelpBtn" title="查看支持的导入格式与模板" aria-label="查看支持的导入格式与模板">
           <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
         </button>
@@ -343,7 +343,9 @@
           <h3>可以导入什么</h3>
           <ul class="import-help-list">
             <li><b>JSON 备份</b>：本站导出的 JSON，单学期 / 多学期均可。</li>
-            <li><b>CSV / TSV 成绩表</b>：Excel、WPS 另存为 CSV，或教务导出的表格。</li>
+            <li><b>Excel（.xlsx）</b>：直接选择 Excel / WPS 的 .xlsx 文件即可，无需另存；多个工作表可分别作为学期，百分比格式的权重会自动识别。</li>
+            <li><b>CSV / TSV 成绩表</b>：UTF-8 或 GBK 编码均可，Excel 导出的表格直接选即可。</li>
+            <li><b>旧版 .xls</b>：请在 Excel / WPS 中另存为 .xlsx 或 CSV 后再导入。</li>
             <li><b>只有总评的表格</b>：每行一门课，有「总评」或「成绩」列即可，自动按总评直录，不再拆平时 / 期末。</li>
             <li><b>分项考核表格</b>：每行一个考核项，含「考核项 / 权重 / 成绩」，同名同学分的课程自动合并。</li>
             <li><b>多学期</b>：有「学期」列时按学期分别建好，并自动合并计算全部学期加权平均。</li>
@@ -352,7 +354,7 @@
         <div>
           <h3>表头（中英文均可，顺序任意）</h3>
           <p class="import-help-cols">学期 / semester · 课程名称 / 课程 / course · 学分 / credits · 考核项 / assessment · 权重 / weight · 成绩 / score · 总评 / final · 单科目标 / target</p>
-          <p class="import-help-tip">无法识别的列会自动忽略；成绩留空表示待出分 / 待录入。</p>
+          <p class="import-help-tip">无法识别的列会自动忽略；成绩留空表示待出分 / 待录入；表头上方有一两行标题也没关系，会自动找到表头行。</p>
         </div>
       </div>
       <pre class="import-help-sample">学期,课程名称,学分,考核项,权重(%),成绩,总评,单科目标
