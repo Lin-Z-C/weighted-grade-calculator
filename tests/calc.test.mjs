@@ -14,12 +14,14 @@ import {
   evaluateCourses,
   planOverall,
   computeSummary,
+  computeOverall,
   solveFocus,
   balanceWeights,
   planNewAssessmentWeight,
   parseImportPayload,
   buildExportPayload,
   buildCsv,
+  buildDataCsv,
 } from '../js/calc.js';
 import { createSampleState, createBlankCourse } from '../js/sample.js';
 
@@ -948,4 +950,186 @@ test('blank course factory is valid pending course', () => {
   assert.equal(s.pendingCourses.length, 1);
   assert.equal(s.currentAverage, null);
   assert.equal(c.name, '新课程');
+});
+
+/* ---------- 总评直录 / 多学期 / 灵活导入 ---------- */
+
+test('总评直录：没有考核拆分的课程直接按总评计入', () => {
+  const parsed = parseImportPayload({
+    courses: [
+      { name: '高等数学', credits: 5, score: 88, target: 90 },
+      { name: '大学英语', credits: 3, final: '92' },
+    ],
+  });
+  assert.equal(parsed.courses[0].simple, true);
+  assert.deepEqual(parsed.courses[0].assessments, [{ name: '总评', weight: '100', score: '88' }]);
+  assert.equal(parsed.courses[1].assessments[0].score, '92');
+
+  const s = computeSummary(parsed.courses, { overallTarget: '' });
+  assert.equal(s.currentAverage, 89.5); // (88*5 + 92*3) / 8
+  assert.equal(s.completeCourses.length, 2);
+  const v = s.courses[0];
+  assert.equal(v.simple, true);
+  assert.equal(v.total, 88);
+  // 只有总评时，目标所需分数就是目标分
+  assert.equal(v.requirements[v.assessments[0].id].required, 90);
+
+  // 带 simple 标记的课程导出后再导入仍保持直录
+  const payload = buildExportPayload({ courses: parsed.courses });
+  assert.equal(payload.courses[0].simple, true);
+  const again = parseImportPayload(JSON.stringify(payload));
+  assert.equal(again.courses[0].simple, true);
+  assert.equal(again.courses[0].assessments[0].score, '88');
+});
+
+test('导入 JSON：多学期 + 总评直录 + 导出往返', () => {
+  const parsed = parseImportPayload({
+    semesters: [
+      { semester: '2025 春', overallTarget: 85, baseline: 80, courses: [{ name: '高数', credits: 5, score: 88 }] },
+      { name: '2025 秋', courses: [{ name: '线代', credits: 2, assessments: [{ name: '期末', weight: 100, score: 76 }] }] },
+    ],
+  });
+  assert.equal(parsed.semesters.length, 2);
+  assert.equal(parsed.semester, '2025 春');
+  assert.equal(parsed.overallTarget, '85');
+  assert.equal(parsed.baseline, 80);
+  assert.equal(parsed.semesters[1].semester, '2025 秋');
+  assert.equal(parsed.semesters[1].courses[0].assessments[0].score, '76');
+
+  const exported = buildExportPayload({
+    semesters: [
+      { name: '2025 春', overallTarget: '85', baseline: 80, courses: parsed.semesters[0].courses },
+      { name: '2025 秋', overallTarget: '', baseline: null, courses: parsed.semesters[1].courses },
+    ],
+  });
+  assert.equal(exported.semesters.length, 2);
+  assert.equal(exported.courses.length, 1); // 顶层兼容字段 = 第一学期
+  const again = parseImportPayload(JSON.stringify(exported));
+  assert.equal(again.semesters.length, 2);
+  assert.equal(again.semesters[0].courses[0].simple, true);
+  assert.equal(again.semesters[1].semester, '2025 秋');
+
+  const overall = computeOverall(again.semesters);
+  assert.equal(overall.average, 84.57); // (88*5 + 76*2) / 7 = 592/7
+  assert.equal(overall.credits, 7);
+  assert.equal(overall.completedCount, 2);
+});
+
+test('CSV 导入：只有最终成绩的表格自动总评直录（支持多学期、BOM、任意列顺序）', () => {
+  const csv = '\uFEFF学期,学分,课程名称,成绩\r\n2025 春,5,高等数学,88\r\n2025 春,3,"大学英语, 三",92\r\n2025 秋,2,线性代数,76\r\n';
+  const p = parseImportPayload(csv);
+  assert.equal(p.semesters.length, 2);
+  assert.equal(p.courses.length, 2);
+  assert.equal(p.courses[0].simple, true);
+  assert.equal(p.courses[0].assessments[0].weight, '100');
+  assert.equal(p.courses[1].name, '大学英语, 三');
+  assert.equal(p.courses[1].assessments[0].score, '92');
+  assert.equal(p.semesters[1].courses[0].name, '线性代数');
+
+  const overall = computeOverall(p.semesters);
+  assert.equal(overall.average, 86.8); // (440 + 276 + 152) / 10
+  assert.equal(overall.credits, 10);
+  assert.equal(overall.semesterCount, 2);
+});
+
+test('CSV 导入：分项考核长表（TSV、英文表头、待出分留空）', () => {
+  const tsv =
+    'Course\tCredits\tAssessment\tWeight\tScore\n高数\t5\t平时\t40\t90\n高数\t5\t期末\t60\t\n大英\t3\t总评\t\t85\n';
+  const p = parseImportPayload(tsv);
+  assert.equal(p.courses.length, 2);
+  assert.equal(p.courses[0].simple, false);
+  assert.equal(p.courses[0].assessments.length, 2);
+  assert.equal(p.courses[0].assessments[0].score, '90');
+  assert.equal(p.courses[0].assessments[1].weight, '60');
+  assert.equal(p.courses[0].assessments[1].score, '');
+  assert.equal(p.courses[1].assessments[0].weight, '100'); // 单项未给权重 → 默认 100%
+
+  const s = computeSummary(p.courses, { overallTarget: '' });
+  assert.equal(s.pendingCourses.length, 1); // 高数待出分
+  assert.equal(s.completeCourses.length, 1); // 大英已完成
+  assert.equal(s.currentAverage, 85);
+  assert.equal(computeOverall([{ courses: p.courses }]).credits, 3);
+});
+
+test('CSV 导入：分号分隔、总评/目标列别名、空行与重复表头忽略', () => {
+  const csv = '课程;学分;总评;目标分\n高数;5;88;90\n\n课程;学分;总评;目标分\n英语;3;92;\n';
+  const p = parseImportPayload(csv);
+  assert.equal(p.courses.length, 2);
+  assert.equal(p.courses[0].name, '高数');
+  assert.equal(p.courses[0].target, '90');
+  assert.equal(p.courses[1].name, '英语');
+  assert.equal(p.courses[1].assessments[0].score, '92');
+});
+
+test('CSV 导入：无法识别或为空时给出可读报错', () => {
+  assert.throws(() => parseImportPayload('foo,bar\n1,2\n'), /无法识别 CSV 表头/);
+  assert.throws(() => parseImportPayload('课程名称,学分\n高数,5\n'), /缺少“成绩”或“总评”列/);
+  assert.throws(() => parseImportPayload(''), /文件内容为空/);
+  assert.throws(() => parseImportPayload('课程名称,学分,成绩\n'), /没有找到有效的课程数据/);
+  assert.throws(() => parseImportPayload('课程名称,成绩\n,90\n'), /没有找到有效的课程数据/);
+});
+
+test('成绩清单 CSV 可再次导入：保留分项 / 总评直录 / 多学期 / 目标', () => {
+  const state = {
+    semesters: [
+      {
+        name: '2025 春',
+        overallTarget: '85',
+        baseline: null,
+        courses: [
+          {
+            name: '高数',
+            credits: '5',
+            target: '90',
+            simple: false,
+            assessments: [
+              { name: '平时', weight: '40', score: '90' },
+              { name: '期末', weight: '60', score: '' },
+            ],
+          },
+          { name: '体育', credits: '1', target: '', simple: true, assessments: [{ name: '总评', weight: '100', score: '95' }] },
+        ],
+      },
+      {
+        name: '2025 秋',
+        overallTarget: '',
+        baseline: null,
+        courses: [{ name: '线代', credits: '3', target: '', simple: true, assessments: [{ name: '总评', weight: '100', score: '76' }] }],
+      },
+    ],
+  };
+  const csv = buildDataCsv(state);
+  assert.ok(csv.startsWith('\uFEFF'));
+  const p = parseImportPayload(csv);
+  assert.equal(p.semesters.length, 2);
+  assert.equal(p.semesters[0].courses.length, 2);
+  assert.equal(p.semesters[0].courses[0].assessments.length, 2);
+  assert.equal(p.semesters[0].courses[0].assessments[1].score, '');
+  assert.equal(p.semesters[0].courses[0].target, '90');
+  assert.equal(p.semesters[0].courses[1].simple, true);
+  assert.equal(p.semesters[0].courses[1].assessments[0].score, '95');
+  assert.equal(p.semesters[1].courses[0].simple, true);
+
+  const overall = computeOverall(p.semesters);
+  assert.equal(overall.average, 80.75); // (95 + 76*3) / 4，高数待出分不计入
+  assert.equal(overall.credits, 4);
+});
+
+test('computeOverall：空学期、待出分与非法课程的处理', () => {
+  const empty = computeOverall([]);
+  assert.equal(empty.average, null);
+  assert.equal(empty.credits, 0);
+  assert.equal(empty.semesterCount, 0);
+
+  const overall = computeOverall([
+    { courses: [{ name: 'A', credits: 4, simple: true, assessments: [{ name: '总评', weight: 100, score: 80 }] }] },
+    { courses: [{ name: 'B', credits: 2, simple: true, assessments: [{ name: '总评', weight: 100, score: 95 }] }] },
+    { courses: [{ name: '待出分', credits: 3, assessments: [{ name: '期末', weight: 100, score: '' }] }] },
+    { courses: [{ name: '', credits: '-1', assessments: [] }] },
+  ]);
+  assert.equal(overall.average, 85); // (320 + 190) / 6
+  assert.equal(overall.credits, 6);
+  assert.equal(overall.completedCount, 2);
+  assert.equal(overall.pendingCount, 1);
+  assert.equal(overall.invalidCount, 1);
 });
