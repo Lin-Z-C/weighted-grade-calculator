@@ -1014,42 +1014,86 @@ function parseCsvRows(text, delimiter) {
   return rows;
 }
 
+/** 规整权重单元格：去掉百分号（Excel 另存 CSV 时百分比会写成 “40%”）。 */
+function cleanWeightCell(value) {
+  const text = String(value ?? '').trim();
+  if (!text.endsWith('%')) return text;
+  const num = parseNumeric(text.slice(0, -1));
+  if (num === null || Number.isNaN(num)) return text;
+  return String(roundTo(num, 6));
+}
+
 /**
- * 从 CSV / TSV 文本解析成绩。
- * 支持两种常见排版（可混用）：
+ * 权重全在 0–1 且合计约等于 1 时（Excel 百分比格式被读成小数），换算成百分数。
+ */
+function convertFractionWeights(assessments) {
+  if (assessments.length === 0) return;
+  const nums = assessments.map((a) => parseNumeric(a.weight));
+  if (nums.some((n) => n === null || Number.isNaN(n) || n < 0 || n > 1)) return;
+  const total = nums.reduce((s, n) => s + n, 0);
+  if (total <= 0 || total > 1.0001) return;
+  assessments.forEach((a, i) => {
+    a.weight = String(roundTo(nums[i] * 100, 6));
+  });
+}
+
+/**
+ * 把二维表格（CSV 行 / Excel 工作表行）解析成学期列表，供 CSV 与 Excel 导入共用。
  * - 总评版：每行一门课，列为 学期/课程名称/学分/总评（或 成绩）……
  * - 分项版：每行一个考核项，列为 学期/课程名称/学分/考核项/权重/成绩……
- * 列名支持中英文常见别名，列顺序任意，多余的列会被忽略。
+ * 列名支持中英文常见别名，列顺序任意，多余的列会被忽略；表头上方允许有标题行。
+ *
+ * @param {Array<Array<unknown>>} rowInput 二维表格
+ * @param {{ label?: string, defaultSemester?: string, fixFractionWeights?: boolean }} [options]
+ * @returns {Array<{ semester: string, overallTarget: string, baseline: null, courses: Array<object> }>}
  */
-function parseCsvImport(text) {
-  const clean = String(text ?? '').replace(/^\uFEFF/, '');
-  const delimiter = detectCsvDelimiter(clean);
-  const rawRows = parseCsvRows(clean, delimiter)
-    .map((r) => r.map((c) => String(c ?? '').trim()))
+export function parseTableRows(rowInput, options = {}) {
+  const label = options.label || 'CSV';
+  const defaultSemester = String(options.defaultSemester || '我的学期').slice(0, LIMITS.semesterName);
+  const fixFractionWeights = Boolean(options.fixFractionWeights);
+  const rawRows = (Array.isArray(rowInput) ? rowInput : [])
+    .map((r) => (Array.isArray(r) ? r.map((c) => String(c ?? '').trim()) : []))
     .filter((r) => r.some((c) => c !== ''));
 
-  if (rawRows.length === 0) throw new Error('CSV 中没有找到表头');
-  const header = rawRows[0];
-  const columnMap = {};
-  header.forEach((cell, idx) => {
-    const role = CSV_ALIAS_LOOKUP.get(normalizeHeader(cell));
-    if (role && columnMap[role] === undefined) columnMap[role] = idx;
-  });
+  if (rawRows.length === 0) throw new Error(`${label} 中没有找到表头`);
 
-  if (columnMap.course === undefined) {
-    throw new Error('无法识别 CSV 表头：需要“课程名称”列，以及“考核项/权重/成绩”或“总评”列');
+  // 表头不一定在第一行：允许上方有标题行（最多向下找 12 行）
+  let headerIdx = -1;
+  let columnMap = null;
+  let sawCourseColumn = false;
+  for (let i = 0; i < Math.min(rawRows.length, 12); i += 1) {
+    const map = {};
+    rawRows[i].forEach((cell, idx) => {
+      const role = CSV_ALIAS_LOOKUP.get(normalizeHeader(cell));
+      if (role && map[role] === undefined) map[role] = idx;
+    });
+    if (map.course !== undefined) {
+      sawCourseColumn = true;
+      if (
+        map.assessment !== undefined ||
+        map.weight !== undefined ||
+        map.total !== undefined ||
+        map.score !== undefined
+      ) {
+        headerIdx = i;
+        columnMap = map;
+        break;
+      }
+    }
   }
-  if (columnMap.assessment === undefined && columnMap.weight === undefined && columnMap.total === undefined && columnMap.score === undefined) {
-    throw new Error('无法识别 CSV 表头：缺少“成绩”或“总评”列');
+  if (headerIdx === -1) {
+    if (sawCourseColumn) throw new Error(`无法识别 ${label} 表头：缺少“成绩”或“总评”列`);
+    throw new Error(`无法识别 ${label} 表头：需要“课程名称”列，以及“考核项/权重/成绩”或“总评”列`);
   }
 
+  const header = rawRows[headerIdx];
   const hasDetailCols = columnMap.assessment !== undefined || columnMap.weight !== undefined;
   const normalizedHeader = header.map(normalizeHeader);
   const groups = new Map();
   const semesters = new Map();
   const semesterOrder = [];
 
-  for (let ri = 1; ri < rawRows.length; ri += 1) {
+  for (let ri = headerIdx + 1; ri < rawRows.length; ri += 1) {
     const row = rawRows[ri];
     if (row.length === 0) continue;
     if (row.length === normalizedHeader.length && row.every((c, i) => normalizeHeader(c) === normalizedHeader[i])) continue; // 重复表头
@@ -1063,11 +1107,11 @@ function parseCsvImport(text) {
     const courseName = get('course');
     if (!courseName) continue;
 
-    const semName = (get('semester') || '我的学期').slice(0, LIMITS.semesterName);
+    const semName = (get('semester') || defaultSemester).slice(0, LIMITS.semesterName);
     const credits = get('credits');
     const target = get('target');
     const aName = get('assessment');
-    const aWeight = get('weight');
+    const aWeight = cleanWeightCell(get('weight'));
     const aScore = get('score');
     const aTotal = get('total');
 
@@ -1095,7 +1139,7 @@ function parseCsvImport(text) {
     }
   }
 
-  if (groups.size === 0) throw new Error('CSV 中没有找到有效的课程数据');
+  if (groups.size === 0) throw new Error(`${label} 中没有找到有效的课程数据`);
 
   for (const group of groups.values()) {
     const sem = semesters.get(group.semester);
@@ -1107,6 +1151,7 @@ function parseCsvImport(text) {
         score: a.score,
       }));
       if (assessments.length === 1 && assessments[0].weight === '') assessments[0].weight = '100';
+      if (fixFractionWeights) convertFractionWeights(assessments);
       course = { name: group.name, credits: group.credits, target: group.target, simple: false, assessments };
     } else {
       course = {
@@ -1124,6 +1169,16 @@ function parseCsvImport(text) {
   for (const sem of list) {
     if (sem.courses.length > 100) throw new Error(`${sem.semester}的课程数量不能超过 100 门`);
   }
+  return list;
+}
+
+/**
+ * 从 CSV / TSV 文本解析成绩（总评版或分项版，可混用；自动识别分隔符）。
+ */
+function parseCsvImport(text) {
+  const clean = String(text ?? '').replace(/^\uFEFF/, '');
+  const delimiter = detectCsvDelimiter(clean);
+  const list = parseTableRows(parseCsvRows(clean, delimiter), { label: 'CSV' });
   const first = list[0];
 
   return {
