@@ -309,6 +309,7 @@ export function validateCourse(course) {
     name,
     credits,
     target,
+    simple: Boolean(c.simple),
     assessments,
     weightSum,
     weightsValid,
@@ -557,6 +558,54 @@ export function computeSummary(courses, options = {}) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 全部学期总体加权平均                                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 汇总多个学期的已出分课程，得到“全部学期”的总体加权平均。
+ * 口径与单学期一致：只统计完整且有效的课程，待出分课程不计入。
+ * @param {Array<{name?: string, courses?: Array}>} semesterList
+ */
+export function computeOverall(semesterList) {
+  const list = Array.isArray(semesterList) ? semesterList : [];
+  let credits = 0;
+  let points = 0;
+  let completedCount = 0;
+  let pendingCount = 0;
+  let courseCount = 0;
+  let invalidCount = 0;
+
+  for (const sem of list) {
+    const courses = sem && Array.isArray(sem.courses) ? sem.courses : [];
+    for (const c of evaluateCourses(courses)) {
+      if (!c.valid) {
+        invalidCount += 1;
+        continue;
+      }
+      courseCount += 1;
+      if (c.status === 'complete') {
+        credits += c.credits;
+        points += c.totalRaw * c.credits;
+        completedCount += 1;
+      } else if (c.status === 'pending') {
+        pendingCount += 1;
+      }
+    }
+  }
+
+  return {
+    average: credits > 0 ? round2(points / credits) : null,
+    averageRaw: credits > 0 ? points / credits : null,
+    credits: round2(credits),
+    completedCount,
+    pendingCount,
+    invalidCount,
+    courseCount,
+    semesterCount: list.length,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* 整体目标下的“单科倒推”                                               */
 /* ------------------------------------------------------------------ */
 
@@ -701,53 +750,62 @@ export function planNewAssessmentWeight(rawWeights, defaultNewWeight = 10) {
 /* 导入 / 导出                                                          */
 /* ------------------------------------------------------------------ */
 
-/**
- * 解析并校验导入数据的外层结构。数字字段统一规整为字符串，便于表单继续编辑。
- * 支持 `{ courses: [...] }` 对象或课程数组；无效的数值会保留原样，由界面校验提示。
- */
-export function parseImportPayload(input) {
-  let data = input;
-  if (typeof data === 'string') {
-    try {
-      data = JSON.parse(data);
-    } catch {
-      throw new Error('文件不是有效的 JSON');
+const FINAL_KEYS = ['score', 'finalScore', 'final', 'total', 'overall', 'grade', '总评', '最终成绩', '总成绩'];
+
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/** 从课程对象里找出“只有最终总评”的原始值；没有则返回 undefined。 */
+function pickFinalValue(raw) {
+  for (const key of FINAL_KEYS) {
+    if (hasOwn(raw, key)) {
+      const v = raw[key];
+      if (v !== undefined && v !== null && v !== '') return v;
     }
   }
-  if (Array.isArray(data)) data = { courses: data };
-  if (!data || typeof data !== 'object') throw new Error('导入内容格式不正确');
-  if (!Array.isArray(data.courses)) throw new Error('缺少 courses 课程列表');
-  if (data.courses.length > 100) throw new Error('课程数量不能超过 100 门');
+  return undefined;
+}
 
-  const numToField = (value, label) => {
-    if (value === null || value === undefined) return '';
-    if (typeof value === 'number') {
-      if (!Number.isFinite(value)) throw new Error(`${label} 不是有效数字`);
-      return String(value);
-    }
-    if (typeof value === 'string') return value.trim();
-    throw new Error(`${label} 必须是数字或字符串`);
-  };
+function numToField(value, label) {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error(`${label} 不是有效数字`);
+    return String(value);
+  }
+  if (typeof value === 'string') return value.trim();
+  throw new Error(`${label} 必须是数字或字符串`);
+}
 
-  const textToField = (value, label) => {
-    if (value === null || value === undefined) return '';
-    if (typeof value !== 'string') throw new Error(`${label} 必须是字符串`);
-    return value.trim();
-  };
+function textToField(value, label) {
+  if (value === null || value === undefined) return '';
+  if (typeof value !== 'string') throw new Error(`${label} 必须是字符串`);
+  return value.trim();
+}
 
-  const courses = data.courses.map((rawCourse, ci) => {
-    const where = `第 ${ci + 1} 门课程`;
-    if (!rawCourse || typeof rawCourse !== 'object' || Array.isArray(rawCourse)) {
-      throw new Error(`${where} 格式不正确`);
-    }
-    if (!Array.isArray(rawCourse.assessments)) {
-      throw new Error(`${where} 缺少 assessments 考核项列表`);
-    }
+function parseBaselineValue(raw, prefix = '') {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const b = parseNumeric(raw);
+  if (b === null || Number.isNaN(b) || b < 0 || b > 100) {
+    throw new Error(`${prefix}baseline 基线分需为 0–100 的数字`);
+  }
+  return round2(b);
+}
+
+function parseRawCourse(rawCourse, where) {
+  if (!rawCourse || typeof rawCourse !== 'object' || Array.isArray(rawCourse)) {
+    throw new Error(`${where} 格式不正确`);
+  }
+
+  const hasAssessments = Array.isArray(rawCourse.assessments);
+  let simple = rawCourse.simple === true || rawCourse.finalOnly === true;
+  let assessments;
+
+  if (hasAssessments) {
     if (rawCourse.assessments.length > 50) {
       throw new Error(`${where} 的考核项不能超过 50 项`);
     }
-
-    const assessments = rawCourse.assessments.map((rawA, ai) => {
+    assessments = rawCourse.assessments.map((rawA, ai) => {
       const aw = `${where}的第 ${ai + 1} 项考核`;
       if (!rawA || typeof rawA !== 'object' || Array.isArray(rawA)) {
         throw new Error(`${aw}格式不正确`);
@@ -758,36 +816,394 @@ export function parseImportPayload(input) {
         score: numToField(rawA.score, `${aw}成绩`),
       };
     });
-
-    return {
-      name: textToField(rawCourse.name, `${where} 的 name`),
-      credits: numToField(rawCourse.credits, `${where}学分`),
-      target: numToField(rawCourse.target, `${where}目标分`),
-      assessments,
-    };
-  });
-
-  const semesterRaw = typeof data.semester === 'string' ? data.semester.trim() : '';
-  const semester = (semesterRaw || '我的学期').slice(0, LIMITS.semesterName);
-
-  let baseline = null;
-  if (data.baseline !== null && data.baseline !== undefined && data.baseline !== '') {
-    const b = parseNumeric(data.baseline);
-    if (b === null || Number.isNaN(b) || b < 0 || b > 100) {
-      throw new Error('baseline 基线分需为 0–100 的数字');
+    if (assessments.length === 0) {
+      const fin = pickFinalValue(rawCourse);
+      if (fin !== undefined) {
+        simple = true;
+        assessments = [{ name: '总评', weight: '100', score: numToField(fin, `${where}总评成绩`) }];
+      }
     }
-    baseline = round2(b);
+  } else {
+    const fin = pickFinalValue(rawCourse);
+    if (fin === undefined) throw new Error(`${where} 缺少 assessments 考核项列表`);
+    simple = true;
+    assessments = [{ name: '总评', weight: '100', score: numToField(fin, `${where}总评成绩`) }];
+  }
+
+  if (simple) {
+    if (assessments.length > 1) {
+      simple = false; // 有多项考核时按分项考核处理
+    } else if (assessments.length === 1) {
+      if (!assessments[0].name) assessments[0].name = '总评';
+      if (!assessments[0].weight) assessments[0].weight = '100';
+    } else {
+      const fin = pickFinalValue(rawCourse);
+      assessments = [
+        { name: '总评', weight: '100', score: fin !== undefined ? numToField(fin, `${where}总评成绩`) : '' },
+      ];
+    }
   }
 
   return {
-    semester,
-    overallTarget: numToField(data.overallTarget, 'overallTarget'),
-    baseline,
+    name: textToField(rawCourse.name, `${where} 的 name`),
+    credits: numToField(rawCourse.credits, `${where}学分`),
+    target: numToField(rawCourse.target, `${where}目标分`),
+    simple,
+    assessments,
+  };
+}
+
+function parseSemesterPayload(rawSem, where) {
+  const prefix = where ? `${where}的` : '';
+  if (!rawSem || typeof rawSem !== 'object' || Array.isArray(rawSem)) {
+    throw new Error(`${where || '学期'}格式不正确`);
+  }
+  if (!Array.isArray(rawSem.courses)) {
+    throw new Error(`${where ? `${where}缺少` : '缺少'} courses 课程列表`);
+  }
+  if (rawSem.courses.length > 100) {
+    throw new Error(`${where ? `${where}的` : ''}课程数量不能超过 100 门`);
+  }
+
+  const courses = rawSem.courses.map((rawCourse, ci) => parseRawCourse(rawCourse, `${prefix}第 ${ci + 1} 门课程`));
+
+  const semRaw =
+    typeof rawSem.semester === 'string' ? rawSem.semester.trim() : typeof rawSem.name === 'string' ? rawSem.name.trim() : '';
+
+  return {
+    semester: (semRaw || '我的学期').slice(0, LIMITS.semesterName),
+    overallTarget: numToField(rawSem.overallTarget, 'overallTarget'),
+    baseline: parseBaselineValue(rawSem.baseline),
     courses,
   };
 }
 
-/** 将当前状态整理为适合导出/保存的干净 JSON 结构。 */
+function looksLikeJson(text) {
+  const first = text.trim().charAt(0);
+  return first === '{' || first === '[' || first === '"' || first === '-' || (first >= '0' && first <= '9') || /^(null|true|false)/.test(text.trim());
+}
+
+/* ---------------- CSV / TSV 导入 ---------------- */
+
+function normalizeHeader(cell) {
+  return String(cell ?? '')
+    .replace(/^\uFEFF/, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/[\s\u3000_\-—:：/／%*]/g, '');
+}
+
+const CSV_ROLE_ALIASES = {
+  semester: ['学期', '学期名称', '学年学期', 'semester', 'term'],
+  course: ['课程', '课程名称', '课程名', '科目', '科目名称', 'subject', 'course', 'coursename', 'name', '课程全称'],
+  credits: ['学分', '学分值', 'credits', 'credit'],
+  assessment: [
+    '考核项',
+    '考核',
+    '考核项名称',
+    '考核名称',
+    '考核项目',
+    '项目',
+    'assessment',
+    'assessmentname',
+    'item',
+    'component',
+  ],
+  weight: ['权重', '占比', '比例', '权重占比', 'weight', 'weightpercent', 'proportion', 'percent'],
+  score: ['成绩', '分数', '得分', '分值', 'score', 'mark', 'grade', 'points'],
+  total: [
+    '总评',
+    '总成绩',
+    '最终成绩',
+    '最终分数',
+    '总评分',
+    '综合成绩',
+    '总评成绩',
+    'final',
+    'finalscore',
+    'finalgrade',
+    'total',
+    'totalscore',
+    'overall',
+  ],
+  target: ['单科目标', '目标分', '目标', '目标成绩', 'target', 'goal'],
+};
+
+const CSV_ALIAS_LOOKUP = (() => {
+  const map = new Map();
+  for (const [role, aliases] of Object.entries(CSV_ROLE_ALIASES)) {
+    for (const alias of aliases) {
+      const key = normalizeHeader(alias);
+      if (!map.has(key)) map.set(key, role);
+    }
+  }
+  return map;
+})();
+
+function detectCsvDelimiter(text) {
+  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== '') || '';
+  const counts = { ',': 0, '\t': 0, ';': 0 };
+  let inQuotes = false;
+  for (const ch of firstLine) {
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && hasOwn(counts, ch)) counts[ch] += 1;
+  }
+  let best = ',';
+  let bestCount = 0;
+  for (const [delim, count] of Object.entries(counts)) {
+    if (count > bestCount) {
+      best = delim;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+/** 解析带引号、转义引号、单元格内换行的 CSV/TSV 文本。 */
+function parseCsvRows(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 2;
+          continue;
+        }
+        inQuotes = false;
+        i += 1;
+        continue;
+      }
+      field += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && field === '') {
+      inQuotes = true;
+      i += 1;
+      continue;
+    }
+    if (ch === delimiter) {
+      row.push(field);
+      field = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+      i += 1;
+      continue;
+    }
+    field += ch;
+    i += 1;
+  }
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/**
+ * 从 CSV / TSV 文本解析成绩。
+ * 支持两种常见排版（可混用）：
+ * - 总评版：每行一门课，列为 学期/课程名称/学分/总评（或 成绩）……
+ * - 分项版：每行一个考核项，列为 学期/课程名称/学分/考核项/权重/成绩……
+ * 列名支持中英文常见别名，列顺序任意，多余的列会被忽略。
+ */
+function parseCsvImport(text) {
+  const clean = String(text ?? '').replace(/^\uFEFF/, '');
+  const delimiter = detectCsvDelimiter(clean);
+  const rawRows = parseCsvRows(clean, delimiter)
+    .map((r) => r.map((c) => String(c ?? '').trim()))
+    .filter((r) => r.some((c) => c !== ''));
+
+  if (rawRows.length === 0) throw new Error('CSV 中没有找到表头');
+  const header = rawRows[0];
+  const columnMap = {};
+  header.forEach((cell, idx) => {
+    const role = CSV_ALIAS_LOOKUP.get(normalizeHeader(cell));
+    if (role && columnMap[role] === undefined) columnMap[role] = idx;
+  });
+
+  if (columnMap.course === undefined) {
+    throw new Error('无法识别 CSV 表头：需要“课程名称”列，以及“考核项/权重/成绩”或“总评”列');
+  }
+  if (columnMap.assessment === undefined && columnMap.weight === undefined && columnMap.total === undefined && columnMap.score === undefined) {
+    throw new Error('无法识别 CSV 表头：缺少“成绩”或“总评”列');
+  }
+
+  const hasDetailCols = columnMap.assessment !== undefined || columnMap.weight !== undefined;
+  const normalizedHeader = header.map(normalizeHeader);
+  const groups = new Map();
+  const semesters = new Map();
+  const semesterOrder = [];
+
+  for (let ri = 1; ri < rawRows.length; ri += 1) {
+    const row = rawRows[ri];
+    if (row.length === 0) continue;
+    if (row.length === normalizedHeader.length && row.every((c, i) => normalizeHeader(c) === normalizedHeader[i])) continue; // 重复表头
+
+    const get = (role) => {
+      const idx = columnMap[role];
+      if (idx === undefined) return '';
+      return String(row[idx] ?? '').trim();
+    };
+
+    const courseName = get('course');
+    if (!courseName) continue;
+
+    const semName = (get('semester') || '我的学期').slice(0, LIMITS.semesterName);
+    const credits = get('credits');
+    const target = get('target');
+    const aName = get('assessment');
+    const aWeight = get('weight');
+    const aScore = get('score');
+    const aTotal = get('total');
+
+    const key = `${semName}\u0001${courseName}\u0001${credits}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { semester: semName, name: courseName, credits, target: '', assessments: [], finalScore: '' };
+      groups.set(key, group);
+      if (!semesters.has(semName)) {
+        semesters.set(semName, { semester: semName, overallTarget: '', baseline: null, courses: [] });
+        semesterOrder.push(semName);
+      }
+    }
+    if (!group.target && target) group.target = target;
+
+    if (hasDetailCols) {
+      if (aName || aWeight) {
+        group.assessments.push({ name: aName, weight: aWeight, score: aScore });
+      } else if (aTotal !== '' || aScore !== '') {
+        group.finalScore = aTotal !== '' ? aTotal : aScore;
+      }
+    } else {
+      const finalVal = aTotal !== '' ? aTotal : aScore;
+      if (finalVal !== '') group.finalScore = finalVal;
+    }
+  }
+
+  if (groups.size === 0) throw new Error('CSV 中没有找到有效的课程数据');
+
+  for (const group of groups.values()) {
+    const sem = semesters.get(group.semester);
+    let course;
+    if (group.assessments.length > 0) {
+      const assessments = group.assessments.map((a, i) => ({
+        name: a.name || `考核 ${i + 1}`,
+        weight: a.weight,
+        score: a.score,
+      }));
+      if (assessments.length === 1 && assessments[0].weight === '') assessments[0].weight = '100';
+      course = { name: group.name, credits: group.credits, target: group.target, simple: false, assessments };
+    } else {
+      course = {
+        name: group.name,
+        credits: group.credits,
+        target: group.target,
+        simple: true,
+        assessments: [{ name: '总评', weight: '100', score: group.finalScore }],
+      };
+    }
+    sem.courses.push(course);
+  }
+
+  const list = semesterOrder.map((name) => semesters.get(name));
+  for (const sem of list) {
+    if (sem.courses.length > 100) throw new Error(`${sem.semester}的课程数量不能超过 100 门`);
+  }
+  const first = list[0];
+
+  return {
+    semester: first.semester,
+    overallTarget: '',
+    baseline: null,
+    courses: first.courses,
+    semesters: list,
+  };
+}
+
+/**
+ * 解析并校验导入数据。支持：
+ * - JSON 备份（单学期旧版或含 semesters 的多学期新版）
+ * - 课程数组 / `{ courses: [...] }` 对象
+ * - 课程可以只有总评成绩（不带 assessments，使用 score/final/total/总评 等字段）
+ * - CSV / TSV 成绩表（总评版或分项版，中英文列名，可含“学期”列）
+ * 数字字段统一规整为字符串，语义错误保留原样由界面校验提示。
+ */
+export function parseImportPayload(input) {
+  let data = input;
+  if (typeof data === 'string') {
+    const trimmed = data.replace(/^\uFEFF/, '').trim();
+    if (!trimmed) throw new Error('文件内容为空');
+    if (looksLikeJson(trimmed)) {
+      try {
+        data = JSON.parse(trimmed);
+      } catch {
+        throw new Error('文件不是有效的 JSON');
+      }
+    } else {
+      return parseCsvImport(trimmed);
+    }
+  }
+  if (Array.isArray(data)) data = { courses: data };
+  if (!data || typeof data !== 'object') throw new Error('导入内容格式不正确');
+
+  let semestersParsed;
+  if (Array.isArray(data.semesters)) {
+    if (data.semesters.length === 0) throw new Error('缺少课程列表');
+    if (data.semesters.length > 20) throw new Error('学期数量不能超过 20 个');
+    semestersParsed = data.semesters.map((rawSem, si) =>
+      parseSemesterPayload(rawSem, `第 ${si + 1} 个学期`)
+    );
+  } else {
+    if (!Array.isArray(data.courses)) throw new Error('缺少 courses 课程列表');
+    semestersParsed = [parseSemesterPayload(data, '')];
+  }
+
+  const first = semestersParsed[0];
+  return {
+    semester: first.semester,
+    overallTarget: first.overallTarget,
+    baseline: first.baseline,
+    courses: first.courses,
+    semesters: semestersParsed,
+  };
+}
+
+/** 把状态整理为学期数组（兼容单学期旧结构）。 */
+function collectSemesters(state) {
+  if (state && Array.isArray(state.semesters) && state.semesters.length > 0) {
+    return state.semesters.map((s) => ({
+      semester: String(s.semester ?? s.name ?? '').trim(),
+      overallTarget: s.overallTarget ?? '',
+      baseline: s.baseline ?? null,
+      courses: Array.isArray(s.courses) ? s.courses : [],
+    }));
+  }
+  return [
+    {
+      semester: String(state?.semester ?? '').trim(),
+      overallTarget: state?.overallTarget ?? '',
+      baseline: state?.baseline ?? null,
+      courses: Array.isArray(state?.courses) ? state.courses : [],
+    },
+  ];
+}
+
+/** 将当前状态整理为适合导出/保存的干净 JSON 结构（含全部学期）。 */
 export function buildExportPayload(state) {
   const toNumber = (raw) => {
     const parsed = parseNumeric(raw);
@@ -796,14 +1212,8 @@ export function buildExportPayload(state) {
     return parsed;
   };
 
-  return {
-    app: 'CreditScale',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    semester: String(state.semester ?? '').trim() || '我的学期',
-    overallTarget: toNumber(state.overallTarget),
-    baseline: typeof state.baseline === 'number' && Number.isFinite(state.baseline) ? round2(state.baseline) : null,
-    courses: (state.courses || []).map((c) => ({
+  const exportCourse = (c) => {
+    const out = {
       name: String(c.name ?? '').trim(),
       credits: toNumber(c.credits),
       target: toNumber(c.target),
@@ -812,8 +1222,66 @@ export function buildExportPayload(state) {
         weight: toNumber(a.weight),
         score: toNumber(a.score),
       })),
-    })),
+    };
+    if (c.simple) out.simple = true;
+    return out;
   };
+
+  const semesters = collectSemesters(state).map((sem) => ({
+    semester: sem.semester || '我的学期',
+    overallTarget: toNumber(sem.overallTarget),
+    baseline: typeof sem.baseline === 'number' && Number.isFinite(sem.baseline) ? round2(sem.baseline) : null,
+    courses: (sem.courses || []).map(exportCourse),
+  }));
+
+  const first = semesters[0];
+  return {
+    app: 'CreditScale',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    semester: first.semester,
+    overallTarget: first.overallTarget,
+    baseline: first.baseline,
+    courses: first.courses,
+    semesters,
+  };
+}
+
+/**
+ * 生成可直接再次导入的“成绩清单 CSV”：每行一个考核项（总评直录的课程则每行一门课，写出总评）。
+ * 列：学期、课程名称、学分、考核项、权重(%)、成绩、总评、单科目标
+ */
+export function buildDataCsv(state) {
+  const rows = [['学期', '课程名称', '学分', '考核项', '权重(%)', '成绩', '总评', '单科目标']];
+  for (const sem of collectSemesters(state)) {
+    const semName = sem.semester || '我的学期';
+    for (const c of sem.courses || []) {
+      const name = String(c.name ?? '').trim();
+      const credits = String(c.credits ?? '').trim();
+      const target = String(c.target ?? '').trim();
+      const assessments = Array.isArray(c.assessments) ? c.assessments : [];
+      if (c.simple) {
+        const score = assessments[0] ? String(assessments[0].score ?? '').trim() : '';
+        rows.push([semName, name, credits, '', '', '', score, target]);
+      } else if (assessments.length === 0) {
+        rows.push([semName, name, credits, '', '', '', '', target]);
+      } else {
+        for (const a of assessments) {
+          rows.push([
+            semName,
+            name,
+            credits,
+            String(a.name ?? '').trim(),
+            String(a.weight ?? '').trim(),
+            String(a.score ?? '').trim(),
+            '',
+            target,
+          ]);
+        }
+      }
+    }
+  }
+  return `\uFEFF${rows.map((r) => r.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
 
 const CSV_STATUS = { complete: '已完成', pending: '待出分', invalid: '待完善' };
