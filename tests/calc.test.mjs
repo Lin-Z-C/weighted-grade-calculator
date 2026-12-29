@@ -1133,3 +1133,60 @@ test('computeOverall：空学期、待出分与非法课程的处理', () => {
   assert.equal(overall.pendingCount, 1);
   assert.equal(overall.invalidCount, 1);
 });
+
+test('全部学期目标：allTarget / targetScope 随 JSON 导出导入往返，按合并课程规划', () => {
+  const state = {
+    targetScope: 'all',
+    allTarget: '85',
+    semesters: [
+      {
+        name: '2025 春',
+        overallTarget: '80',
+        baseline: null,
+        courses: [
+          { name: '高数', credits: '4', simple: true, assessments: [{ name: '总评', weight: '100', score: '80' }] },
+        ],
+      },
+      {
+        name: '2025 秋',
+        overallTarget: '',
+        baseline: null,
+        courses: [{ name: '线代', credits: '4', simple: true, assessments: [{ name: '总评', weight: '100', score: '' }] }],
+      },
+    ],
+  };
+  const exported = buildExportPayload(state);
+  assert.equal(exported.allTarget, 85);
+  assert.equal(exported.targetScope, 'all');
+  // 每学期的独立目标仍各自保留
+  assert.equal(exported.semesters[0].overallTarget, 80);
+
+  const again = parseImportPayload(JSON.parse(JSON.stringify(exported)));
+  assert.equal(again.allTarget, '85');
+  assert.equal(again.targetScope, 'all');
+  assert.equal(again.semesters.length, 2);
+
+  // 合并全部学期课程后，用同一 computeSummary 口径按全部学期目标规划
+  const flat = again.semesters.flatMap((s) => s.courses);
+  const s = computeSummary(flat, { overallTarget: again.allTarget });
+  assert.equal(s.currentAverage, 80);
+  // 已锁定 80×4=320；目标 85×8=680；剩余 4 学分 → (680-320)/4 = 90
+  assert.equal(s.plan.status, 'possible');
+  assert.equal(s.plan.required, 90);
+  assert.equal(s.plan.pendingCount, 1);
+  assert.equal(s.plan.totalCredits, 8);
+  // 与全部学期总体均分一致
+  assert.equal(computeOverall(again.semesters).average, s.currentAverage);
+
+  // 数字形式的 allTarget 以及旧结构 / 非法 scope 的回退
+  const p2 = parseImportPayload({
+    semesters: [{ semester: 'S1', courses: [{ name: 'A', credits: 2, score: 90 }] }],
+    allTarget: 88.5,
+    targetScope: 'all',
+  });
+  assert.equal(p2.allTarget, '88.5');
+  assert.equal(p2.targetScope, 'all');
+  const legacy = parseImportPayload({ courses: [{ name: 'A', credits: 2, score: 90 }], targetScope: 'weird' });
+  assert.equal(legacy.targetScope, 'term');
+  assert.equal(legacy.allTarget, '');
+});
