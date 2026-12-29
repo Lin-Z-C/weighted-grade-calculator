@@ -63,10 +63,13 @@
         <span class="save-state" id="saveStatus" title="数据自动保存在当前浏览器本地">
           <span class="save-dot" aria-hidden="true"></span><span id="saveText">已自动保存</span>
         </span>
-        <button type="button" class="btn btn-quiet btn-header" id="importBtn" title="从 JSON 备份导入" aria-label="导入 JSON 备份">
+        <button type="button" class="btn btn-quiet btn-header" id="importBtn" title="导入 JSON 备份或 CSV 成绩表" aria-label="导入成绩文件">
           <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>导入</span>
         </button>
-        <input type="file" id="importFile" accept=".json,application/json" hidden>
+        <input type="file" id="importFile" accept=".json,.csv,.tsv,.txt,application/json,text/csv,text/tab-separated-values,text/plain" hidden>
+        <button type="button" class="icon-btn header-icon" id="importHelpBtn" title="查看支持的导入格式与模板" aria-label="查看支持的导入格式与模板">
+          <svg class="icon" aria-hidden="true"><use href="#i-info"></use></svg>
+        </button>
         <div class="menu-wrap">
           <button type="button" class="btn btn-quiet btn-header" id="exportBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="exportMenu" title="导出或打印">
             <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span>导出</span>
@@ -80,6 +83,10 @@
             <button type="button" class="dropdown-item" role="menuitem" id="exportCsvBtn">
               <svg class="icon" aria-hidden="true"><use href="#i-table"></use></svg>
               <span><strong>导出 CSV 成绩表</strong><small>可在 Excel / WPS 中打开</small></span>
+            </button>
+            <button type="button" class="dropdown-item" role="menuitem" id="exportDataCsvBtn">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              <span><strong>导出成绩清单 CSV</strong><small>含全部学期，可修改后再次导入</small></span>
             </button>
             <div class="dropdown-sep" role="separator"></div>
             <button type="button" class="dropdown-item" role="menuitem" id="printBtn">
@@ -120,9 +127,11 @@
         </div>
       </div>
 
+      <div class="semester-tabs" id="semesterTabs" role="group" aria-label="学期列表"></div>
+
       <div class="hero-grid">
         <div class="hero-score">
-          <span class="hero-label">当前加权平均分</span>
+          <span class="hero-label">当前学期加权平均分</span>
           <div class="hero-score-line">
             <span class="hero-number" id="avgValue">—</span>
             <span class="hero-denom">/ 100</span>
@@ -133,6 +142,11 @@
             <button type="button" class="text-btn text-btn-light" id="setBaselineBtn">
               <svg class="icon" aria-hidden="true"><use href="#i-target"></use></svg>设为基准
             </button>
+          </div>
+          <div class="hero-overall">
+            <span class="hero-overall-label">全部学期加权平均</span>
+            <strong class="hero-overall-value" id="overallAvgValue">—</strong>
+            <span class="hero-overall-note" id="overallAvgNote"></span>
           </div>
           <p class="hero-formula">∑(课程总评 × 学分) ÷ ∑学分 <span>· 仅计已完成课程</span></p>
         </div>
@@ -280,8 +294,9 @@
         <section class="panel-card notes-card" aria-labelledby="notesTitle">
           <h2 id="notesTitle" class="notes-title">计算口径</h2>
           <ul class="notes-list">
-            <li><b>课程总评</b> = Σ(考核权重 × 成绩) ÷ 100，权重合计须为 100%。</li>
+            <li><b>课程总评</b> = Σ(考核权重 × 成绩) ÷ 100，权重合计须为 100%；<b>总评直录</b>课程直接以录入的最终总评计入。</li>
             <li><b>加权平均</b> = Σ(总评 × 学分) ÷ Σ已出分课程学分；待出分课程不计入当前均分。</li>
+            <li><b>全部学期加权平均</b> = Σ(各学期已出分课程总评 × 学分) ÷ Σ学分，跨学期合并计算。</li>
             <li><b>目标倒推</b>：未定考核按 0 分锁定，反推分数向上取整；目标按显示精度四舍五入判断是否达成。</li>
             <li>内部计算不逐步截断，仅显示时保留两位小数，避免误差累积。</li>
           </ul>
@@ -317,6 +332,38 @@
         <button type="button" class="btn btn-danger" id="confirmOkBtn">确定</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="importHelpDialog" class="modal import-help-dialog" aria-labelledby="importHelpTitle">
+    <div class="modal-card import-help-card">
+      <h2 id="importHelpTitle">导入格式说明</h2>
+      <p class="import-help-lead">导入不要求固定模板：会自动识别内容，并选择“总评直录”或“分项考核”。</p>
+      <div class="import-help-grid">
+        <div>
+          <h3>可以导入什么</h3>
+          <ul class="import-help-list">
+            <li><b>JSON 备份</b>：本站导出的 JSON，单学期 / 多学期均可。</li>
+            <li><b>CSV / TSV 成绩表</b>：Excel、WPS 另存为 CSV，或教务导出的表格。</li>
+            <li><b>只有总评的表格</b>：每行一门课，有「总评」或「成绩」列即可，自动按总评直录，不再拆平时 / 期末。</li>
+            <li><b>分项考核表格</b>：每行一个考核项，含「考核项 / 权重 / 成绩」，同名同学分的课程自动合并。</li>
+            <li><b>多学期</b>：有「学期」列时按学期分别建好，并自动合并计算全部学期加权平均。</li>
+          </ul>
+        </div>
+        <div>
+          <h3>表头（中英文均可，顺序任意）</h3>
+          <p class="import-help-cols">学期 / semester · 课程名称 / 课程 / course · 学分 / credits · 考核项 / assessment · 权重 / weight · 成绩 / score · 总评 / final · 单科目标 / target</p>
+          <p class="import-help-tip">无法识别的列会自动忽略；成绩留空表示待出分 / 待录入。</p>
+        </div>
+      </div>
+      <pre class="import-help-sample">学期,课程名称,学分,考核项,权重(%),成绩,总评,单科目标
+2026 秋季学期,高等数学（上）,5,平时作业,20,88,,90
+2026 秋季学期,高等数学（上）,5,期末考试,60,,,90
+2026 秋季学期,大学英语（三）,3,,,,85,</pre>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="importHelpCloseBtn">关闭</button>
+        <button type="button" class="btn btn-primary" id="downloadTemplateBtn"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span>下载 CSV 模板</span></button>
+      </div>
+    </div>
   </dialog>
 
   <noscript>
