@@ -17,6 +17,7 @@ import {
   buildCsv,
   buildDataCsv,
 } from './calc.js';
+import { parseXlsxImport, decodeTextBuffer } from './xlsx.js';
 import { createSampleState, createEmptyState, createBlankCourse } from './sample.js';
 
 /* -------------------------------------------------------------------------- */
@@ -1868,11 +1869,21 @@ function handleImportFile(event) {
   }
 
   file
-    .text()
-    .then((text) => {
+    .arrayBuffer()
+    .then(async (buffer) => {
       let parsed;
       try {
-        parsed = parseImportPayload(text);
+        const bytes = new Uint8Array(buffer);
+        const isZip = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+        const isLegacyXls =
+          bytes.length >= 4 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+        if (isZip) {
+          parsed = await parseXlsxImport(buffer);
+        } else if (isLegacyXls) {
+          throw new Error('这是旧版 .xls 文件，请在 Excel / WPS 中另存为 .xlsx 或 CSV 后再导入');
+        } else {
+          parsed = parseImportPayload(decodeTextBuffer(buffer));
+        }
       } catch (err) {
         toast(`导入失败：${err.message}`, 'error', 5200);
         return;
@@ -1886,6 +1897,7 @@ function handleImportFile(event) {
         0
       );
       const prefix = semCount > 1 ? `${semCount} 个学期、` : '';
+      const warnings = Array.isArray(parsed.warnings) ? parsed.warnings.filter(Boolean) : [];
 
       const proceed = () => {
         const sum = applyDataset(nextState, { focusKey: null });
@@ -1897,6 +1909,7 @@ function handleImportFile(event) {
         } else {
           toast(`已导入 ${prefix}${totalCourses} 门课程`, 'success');
         }
+        warnings.forEach((text) => toast(text, 'warning', 6500));
       };
 
       if (stateHasContent()) {
