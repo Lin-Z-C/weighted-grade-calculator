@@ -8,12 +8,14 @@ import {
   fmt2,
   fmtTrim,
   computeSummary,
+  computeOverall,
   solveFocus,
   balanceWeights,
   planNewAssessmentWeight,
   parseImportPayload,
   buildExportPayload,
   buildCsv,
+  buildDataCsv,
 } from './calc.js';
 import { createSampleState, createEmptyState, createBlankCourse } from './sample.js';
 
@@ -38,12 +40,20 @@ const els = {
   exportMenu: $('exportMenu'),
   exportJsonBtn: $('exportJsonBtn'),
   exportCsvBtn: $('exportCsvBtn'),
+  exportDataCsvBtn: $('exportDataCsvBtn'),
   printBtn: $('printBtn'),
   sampleBtn: $('sampleBtn'),
   clearBtn: $('clearBtn'),
+  importHelpBtn: $('importHelpBtn'),
+  importHelpDialog: $('importHelpDialog'),
+  importHelpCloseBtn: $('importHelpCloseBtn'),
+  downloadTemplateBtn: $('downloadTemplateBtn'),
 
+  semesterTabs: $('semesterTabs'),
   semesterInput: $('semesterInput'),
   avgValue: $('avgValue'),
+  overallAvgValue: $('overallAvgValue'),
+  overallAvgNote: $('overallAvgNote'),
   heroDelta: $('heroDelta'),
   baselineValue: $('baselineValue'),
   setBaselineBtn: $('setBaselineBtn'),
@@ -125,29 +135,94 @@ function scrollToEl(el, block = 'center') {
 }
 
 function hydrateCourses(rawCourses) {
-  return rawCourses.map((c) => ({
-    id: nextId('c'),
-    name: c.name ?? '',
-    credits: String(c.credits ?? ''),
-    target: String(c.target ?? ''),
-    assessments: (c.assessments || []).map((a) => ({
+  return rawCourses.map((c) => {
+    const simple = Boolean(c.simple);
+    let assessments = (c.assessments || []).map((a) => ({
       id: nextId('a'),
       name: a.name ?? '',
       weight: String(a.weight ?? ''),
       score: String(a.score ?? ''),
-    })),
-  }));
+    }));
+    if (simple) {
+      if (assessments.length > 1) assessments = [assessments[0]];
+      if (assessments.length === 0) {
+        assessments = [{ id: nextId('a'), name: '总评', weight: '100', score: '' }];
+      }
+      const only = assessments[0];
+      if (!only.name) only.name = '总评';
+      if (!only.weight) only.weight = '100';
+    }
+    return {
+      id: nextId('c'),
+      name: c.name ?? '',
+      credits: String(c.credits ?? ''),
+      target: String(c.target ?? ''),
+      simple,
+      assessments,
+    };
+  });
+}
+
+function createSemesterRecord(raw = {}) {
+  const name = String(raw.semester ?? raw.name ?? '').trim() || '我的学期';
+  return {
+    id: nextId('s'),
+    name: name.slice(0, LIMITS.semesterName),
+    overallTarget: raw.overallTarget ?? '',
+    baseline: raw.baseline ?? null,
+    courses: hydrateCourses(raw.courses || []),
+  };
+}
+
+function activeSemester(st = state) {
+  if (!st || !Array.isArray(st.semesters) || st.semesters.length === 0) return null;
+  return st.semesters.find((s) => s.id === st.activeId) || st.semesters[0];
+}
+
+/** 给状态对象挂上当前学期的快捷访问器：state.courses / state.semester 等读写都作用于当前学期。 */
+function attachActiveAccessors(st) {
+  const links = [
+    ['semester', 'name'],
+    ['courses', 'courses'],
+    ['overallTarget', 'overallTarget'],
+    ['baseline', 'baseline'],
+  ];
+  for (const [pub, key] of links) {
+    Object.defineProperty(st, pub, {
+      configurable: true,
+      enumerable: false,
+      get() {
+        return activeSemester(st)[key];
+      },
+      set(value) {
+        activeSemester(st)[key] = value;
+      },
+    });
+  }
+  return st;
+}
+
+function createState(parsed, isSample = false) {
+  const semRaw =
+    Array.isArray(parsed.semesters) && parsed.semesters.length > 0
+      ? parsed.semesters
+      : [
+          {
+            semester: parsed.semester,
+            overallTarget: parsed.overallTarget,
+            baseline: parsed.baseline,
+            courses: parsed.courses,
+          },
+        ];
+  const semesters = semRaw.map((raw) => createSemesterRecord(raw || {}));
+  if (semesters.length === 0) {
+    semesters.push({ id: nextId('s'), name: '我的学期', overallTarget: '', baseline: null, courses: [] });
+  }
+  return attachActiveAccessors({ version: 2, isSample, activeId: semesters[0].id, semesters });
 }
 
 function stateFromParsed(parsed, isSample = false) {
-  return {
-    version: 1,
-    isSample,
-    semester: parsed.semester || '我的学期',
-    overallTarget: parsed.overallTarget ?? '',
-    baseline: parsed.baseline ?? null,
-    courses: hydrateCourses(parsed.courses || []),
-  };
+  return createState(parsed, isSample);
 }
 
 function getSummary() {
@@ -162,33 +237,64 @@ function getSummary() {
 /* -------------------------------------------------------------------------- */
 
 function restoreStoredState(stateRaw) {
-  const parsed = parseImportPayload(stateRaw);
-  const next = stateFromParsed(parsed, Boolean(stateRaw.isSample));
+  const isMulti = Array.isArray(stateRaw.semesters) && stateRaw.semesters.length > 0;
+  const rawSemesters = isMulti
+    ? stateRaw.semesters
+    : [
+        {
+          name: stateRaw.semester,
+          overallTarget: stateRaw.overallTarget,
+          baseline: stateRaw.baseline,
+          courses: stateRaw.courses,
+        },
+      ];
+  const parsed = parseImportPayload(isMulti ? { semesters: rawSemesters } : stateRaw);
+  const next = createState(parsed, Boolean(stateRaw.isSample));
+
+  let activeIndex = 0;
+  if (isMulti) {
+    const found = rawSemesters.findIndex((s) => s && s.id === stateRaw.activeId);
+    if (found >= 0) activeIndex = found;
+  }
+
   const usedCourseIds = new Set();
   const usedAssessmentIds = new Set();
+  const usedSemesterIds = new Set();
 
-  next.courses.forEach((c, ci) => {
-    const rawC = Array.isArray(stateRaw.courses) ? stateRaw.courses[ci] : null;
-    const storedCourseId = rawC && typeof rawC.id === 'string' ? rawC.id : '';
-    if (storedCourseId && !usedCourseIds.has(storedCourseId)) {
-      c.id = storedCourseId;
-      usedCourseIds.add(storedCourseId);
+  next.semesters.forEach((sem, si) => {
+    const rawSem = rawSemesters[si] || {};
+    const storedSemId = typeof rawSem.id === 'string' ? rawSem.id : '';
+    if (storedSemId && !usedSemesterIds.has(storedSemId)) {
+      sem.id = storedSemId;
+      usedSemesterIds.add(storedSemId);
     } else {
-      usedCourseIds.add(c.id);
+      usedSemesterIds.add(sem.id);
     }
 
-    c.assessments.forEach((a, ai) => {
-      const rawA = rawC && Array.isArray(rawC.assessments) ? rawC.assessments[ai] : null;
-      const storedId = rawA && typeof rawA.id === 'string' ? rawA.id : '';
-      if (storedId && !usedAssessmentIds.has(storedId)) {
-        a.id = storedId;
-        usedAssessmentIds.add(storedId);
+    const rawCourses = Array.isArray(rawSem.courses) ? rawSem.courses : [];
+    sem.courses.forEach((c, ci) => {
+      const rawC = rawCourses[ci] || null;
+      const storedCourseId = rawC && typeof rawC.id === 'string' ? rawC.id : '';
+      if (storedCourseId && !usedCourseIds.has(storedCourseId)) {
+        c.id = storedCourseId;
+        usedCourseIds.add(storedCourseId);
       } else {
-        usedAssessmentIds.add(a.id);
+        usedCourseIds.add(c.id);
       }
+      c.assessments.forEach((a, ai) => {
+        const rawA = rawC && Array.isArray(rawC.assessments) ? rawC.assessments[ai] : null;
+        const storedId = rawA && typeof rawA.id === 'string' ? rawA.id : '';
+        if (storedId && !usedAssessmentIds.has(storedId)) {
+          a.id = storedId;
+          usedAssessmentIds.add(storedId);
+        } else {
+          usedAssessmentIds.add(a.id);
+        }
+      });
     });
   });
 
+  next.activeId = next.semesters[activeIndex].id;
   return next;
 }
 
@@ -199,11 +305,11 @@ function loadInitial() {
       const stored = JSON.parse(raw);
       const wrapped = stored && typeof stored === 'object' && stored.state ? stored : null;
       const stateRaw = wrapped ? wrapped.state : stored;
-      if (stateRaw && Array.isArray(stateRaw.courses)) {
+      if (stateRaw && (Array.isArray(stateRaw.courses) || Array.isArray(stateRaw.semesters))) {
         const next = restoreStoredState(stateRaw);
         let openIds = [];
         if (wrapped && Array.isArray(wrapped.open)) {
-          const ids = new Set(next.courses.map((c) => c.id));
+          const ids = new Set(next.semesters.flatMap((s) => s.courses.map((c) => c.id)));
           openIds = wrapped.open.filter((id) => ids.has(id));
         }
         return { state: next, openIds };
@@ -212,7 +318,7 @@ function loadInitial() {
   } catch (err) {
     // 本地存储损坏或不可用时静默回退到示例数据
   }
-  return { state: createSampleState(), openIds: ['c1'] };
+  return { state: createState(createSampleState()), openIds: ['c1'] };
 }
 
 const initial = loadInitial();
@@ -324,6 +430,10 @@ function badgeInfo(c) {
 function courseMetaText(c) {
   const parts = [];
   parts.push(c.credits !== null ? `${fmtTrim(c.credits)} 学分` : '学分待完善');
+  if (c.simple) {
+    parts.push('总评直录');
+    return parts.join(' · ');
+  }
   parts.push(`${c.assessments.length} 项考核`);
   if (c.weightsValid) parts.push('权重 100%');
   else if (c.assessments.length > 0) {
@@ -340,6 +450,7 @@ function courseScoreSub(c, summary) {
     return { text: `贡献 ${fmt2(contrib)} 分`, warn: false };
   }
   if (c.status === 'pending') {
+    if (c.simple) return { text: '总评待录入', warn: false };
     return { text: c.scoredCount === 0 ? '尚未出分' : `已锁定 ${fmt2(c.locked)} 分`, warn: false };
   }
   if (!c.weightsValid && c.assessments.length > 0) return { text: '权重待配平', warn: true };
@@ -419,6 +530,11 @@ function weightStatusHtml(c) {
 }
 
 function targetTipText(c) {
+  if (c.simple) {
+    if (c.errors.target) return '修正目标分后，即可显示目标分与当前总评的差距。';
+    if (c.target === null) return '总评直录模式：直接填写最终总评即可计算；设置单科目标分会显示与目标的差距。';
+    return '总评直录模式：目标分即所需总评，未录入总评前会提示需要达到的分数。';
+  }
   if (!c.weightsValid) {
     return c.assessments.length
       ? '权重合计恢复为 100% 后，才会显示总评与目标反推。'
@@ -430,6 +546,11 @@ function targetTipText(c) {
 }
 
 function formulaText(c) {
+  if (c.simple) {
+    if (c.assessments.some((a) => a.errors.score)) return '请先修正标红的成绩，再显示总评。';
+    if (c.status === 'complete') return `总评 = ${fmt2(c.total)}（直接录入的最终总评，不拆分考核项）`;
+    return '总评 = 待录入（总评直录：直接使用填写的最终总评）';
+  }
   if (!c.weightsValid) {
     if (c.assessments.length === 0) return '添加考核项并配平权重后，这里会显示总评计算式。';
     if (c.assessments.some((a) => a.errors.weight)) return '权重输入有误；全部修正为合计 100% 后显示总评计算式。';
@@ -464,11 +585,43 @@ function assessmentRowHtml(a, index, course) {
   </div>`;
 }
 
-function courseCardHtml(c, raw, index) {
-  const open = ui.open.has(c.id);
+function simpleAssessHtml(c) {
+  const a = c.assessments[0] || { id: '', rawScore: '' };
+  return `<p class="simple-note">总评直录：不拆分平时 / 期末，直接按最终总评计入加权平均。</p>
+        <div class="assess-table is-simple">
+          <div class="assess-head simple-head" aria-hidden="true"><span>总评成绩（0–100）</span><span>目标反推</span></div>
+          <div class="assess-list" data-role="assess-list">
+            <div class="assess-row is-simple" data-assessment-id="${esc(a.id)}">
+              <div class="cell cell-score">
+                <input class="text-input score-input" type="text" inputmode="decimal" maxlength="10" data-a="score" value="${esc(a.rawScore)}" placeholder="如 88" aria-label="总评成绩" autocomplete="off">
+              </div>
+              <div class="cell cell-req" data-req></div>
+              <p class="row-error" data-row-error></p>
+            </div>
+          </div>
+        </div>`;
+}
+
+function detailedAssessHtml(c) {
   const rows = c.assessments.length
     ? c.assessments.map((a, i) => assessmentRowHtml(a, i, c)).join('')
     : '<p class="assess-empty-hint">还没有考核项，点击下方“添加考核项”开始录入。</p>';
+  return `<div class="assess-table">
+          <div class="assess-head" aria-hidden="true"><span>考核项</span><span>权重</span><span>成绩（0–100）</span><span>目标反推</span><span></span></div>
+          <div class="assess-list" data-role="assess-list">${rows}</div>
+        </div>
+        <div class="assess-foot">
+          <div class="weight-status" data-role="weight-status" aria-live="polite"></div>
+          <div class="assess-actions">
+            <button type="button" class="btn btn-tiny btn-warn" data-action="balance-weights" hidden>${icon('wand')}<span>自动配平</span></button>
+            <button type="button" class="btn btn-tiny" data-action="add-assessment"${c.assessments.length >= MAX_ASSESSMENTS ? ' disabled' : ''}>${icon('plus')}<span>添加考核项</span></button>
+          </div>
+        </div>`;
+}
+
+function courseCardHtml(c, raw, index) {
+  const open = ui.open.has(c.id);
+  const isSimple = Boolean(raw.simple);
   const bodyId = `course-body-${esc(c.id)}`;
 
   return `<article class="course-card status-${c.status}${open ? ' is-open' : ''}" data-course-id="${esc(c.id)}">
@@ -510,19 +663,14 @@ function courseCardHtml(c, raw, index) {
           </label>
         </div>
         <p class="target-tip" data-role="target-tip"></p>
-        <div class="assess-table">
-          <div class="assess-head" aria-hidden="true"><span>考核项</span><span>权重</span><span>成绩（0–100）</span><span>目标反推</span><span></span></div>
-          <div class="assess-list" data-role="assess-list">${rows}</div>
-        </div>
-        <div class="assess-foot">
-          <div class="weight-status" data-role="weight-status" aria-live="polite"></div>
-          <div class="assess-actions">
-            <button type="button" class="btn btn-tiny btn-warn" data-action="balance-weights" hidden>${icon('wand')}<span>自动配平</span></button>
-            <button type="button" class="btn btn-tiny" data-action="add-assessment"${c.assessments.length >= MAX_ASSESSMENTS ? ' disabled' : ''}>${icon('plus')}<span>添加考核项</span></button>
-          </div>
-        </div>
+        ${isSimple ? simpleAssessHtml(c) : detailedAssessHtml(c)}
         <div class="formula-line" data-role="formula"></div>
         <div class="course-foot">
+          ${
+            isSimple
+              ? `<button type="button" class="text-btn" data-action="to-detailed">${icon('edit')}<span>改为分项考核</span></button>`
+              : `<button type="button" class="text-btn" data-action="to-simple">${icon('edit')}<span>改为总评直录</span></button>`
+          }
           <button type="button" class="text-btn text-btn-danger" data-action="delete-course">${icon('trash')}<span>删除课程</span></button>
         </div>
       </div>
@@ -631,7 +779,7 @@ function syncCourseCards(summary) {
 
     const weightBar = card.querySelector('[data-role="weight-bar"]');
     if (weightBar) {
-      if (c.weightsValid && c.assessments.length > 0) {
+      if (c.weightsValid && c.assessments.length > 0 && !c.simple) {
         weightBar.hidden = false;
         weightBar.innerHTML = weightBarHtml(c);
       } else {
@@ -823,8 +971,38 @@ function heroBarsNote(summary) {
   }
 }
 
+function renderSemesterTabs() {
+  if (!els.semesterTabs) return;
+  const multi = state.semesters.length > 1;
+  const tabs = state.semesters
+    .map((s) => {
+      const active = s.id === state.activeId;
+      const label = (s.name || '').trim() || '未命名学期';
+      return `<span class="sem-tab-wrap${active ? ' is-active' : ''}">
+        <button type="button" class="sem-tab${active ? ' is-active' : ''}" data-semester-switch="${esc(s.id)}" aria-pressed="${active}" title="切换到 ${esc(label)}">${esc(label)}</button>
+        ${
+          multi
+            ? `<button type="button" class="sem-tab-del" data-semester-delete="${esc(s.id)}" title="删除学期" aria-label="删除学期 ${esc(label)}">${icon('x')}</button>`
+            : ''
+        }
+      </span>`;
+    })
+    .join('');
+  els.semesterTabs.innerHTML = `${tabs}<button type="button" class="sem-tab sem-tab-add" id="addSemesterBtn" title="新增一个学期并切换过去">${icon('plus')}<span>新增学期</span></button>`;
+}
+
 function updateHero(summary) {
   const avg = summary.currentAverage;
+
+  /* 全部学期总体加权平均 */
+  const overall = computeOverall(state.semesters);
+  if (els.overallAvgValue) els.overallAvgValue.textContent = overall.average !== null ? fmt2(overall.average) : '—';
+  if (els.overallAvgNote) {
+    els.overallAvgNote.textContent =
+      state.semesters.length > 1
+        ? `共 ${state.semesters.length} 个学期 · 已出分 ${overall.completedCount} 门 · ${fmtTrim(overall.credits)} 学分`
+        : `仅当前学期 · 已出分 ${overall.completedCount} 门 · ${fmtTrim(overall.credits)} 学分`;
+  }
 
   /* 大数字 */
   els.avgValue.textContent = avg !== null ? fmt2(avg) : '—';
@@ -1239,6 +1417,7 @@ function refresh({ rebuild = false, save = true } = {}) {
   syncCourseCards(summary);
   renderFilterChips(summary);
   updateCourseCount(summary);
+  renderSemesterTabs();
   updateHero(summary);
   updateGlobalAlert(summary);
   updatePlanner(summary);
@@ -1259,6 +1438,7 @@ function syncStaticInputs() {
   els.searchInput.value = ui.search;
   els.assumptionInput.value = ui.assumption;
   els.focusSelect.dataset.sig = '';
+  renderSemesterTabs();
 }
 
 function defaultOpenIds(nextState) {
@@ -1355,6 +1535,47 @@ function requestDeleteCourse(courseId) {
       toast(`已删除《${displayName}》`, 'info');
     },
   });
+}
+
+function handleConvertToSimple(courseId) {
+  const raw = state.courses.find((x) => x.id === courseId);
+  if (!raw || raw.simple) return;
+  const ev = lastSummary ? lastSummary.courses.find((x) => x.id === courseId) : null;
+  const complete = Boolean(ev && ev.status === 'complete');
+  const finalScore = complete ? fmtTrim(ev.total) : '';
+  const doIt = () => {
+    raw.simple = true;
+    raw.assessments = [{ id: nextId('a'), name: '总评', weight: '100', score: finalScore }];
+    state.isSample = false;
+    refresh({ rebuild: true, save: true });
+    toast(complete ? `已合并为总评直录：${fmt2(ev.total)} 分` : '已切换为总评直录，请填写总评成绩', 'success');
+  };
+
+  if (raw.assessments.length > 1) {
+    openConfirm({
+      title: '改为总评直录？',
+      message: complete
+        ? `将把 ${raw.assessments.length} 项考核合并为一项「总评」（100%）：${fmt2(ev.total)} 分。\n原有分项权重与成绩明细会被移除，无法撤销。`
+        : `将把 ${raw.assessments.length} 项考核合并为一项「总评」（100%）。\n由于还有未出分考核，总评成绩会留空待录入，原有分项成绩明细不再保留。`,
+      confirmText: '合并为总评',
+      tone: 'danger',
+      onConfirm: doIt,
+    });
+  } else {
+    doIt();
+  }
+}
+
+function handleConvertToDetailed(courseId) {
+  const raw = state.courses.find((x) => x.id === courseId);
+  if (!raw || !raw.simple) return;
+  raw.simple = false;
+  if (!Array.isArray(raw.assessments) || raw.assessments.length === 0) {
+    raw.assessments = [{ id: nextId('a'), name: '总评', weight: '100', score: '' }];
+  }
+  state.isSample = false;
+  refresh({ rebuild: true, save: true });
+  toast('已改为分项考核：可以继续添加考核项，权重会自动配平', 'success');
 }
 
 function balanceCourseWeights(courseId, rebuild = true) {
@@ -1510,6 +1731,12 @@ function handleCourseListClick(event) {
     case 'delete-course':
       requestDeleteCourse(courseId);
       break;
+    case 'to-simple':
+      handleConvertToSimple(courseId);
+      break;
+    case 'to-detailed':
+      handleConvertToDetailed(courseId);
+      break;
     case 'balance-weights':
       balanceCourseWeights(courseId);
       break;
@@ -1573,7 +1800,7 @@ function wirePlanner() {
 
 function applySampleDataset(confirmFirst = true) {
   const apply = () => {
-    applyDataset(createSampleState(), { openIds: ['c1'], focusKey: 'c1::c1a3' });
+    applyDataset(createState(createSampleState()), { openIds: ['c1'], focusKey: 'c1::c1a3' });
     toast('已载入示例数据：4 门已完成、2 门待出分', 'success');
   };
 
@@ -1582,7 +1809,7 @@ function applySampleDataset(confirmFirst = true) {
     return;
   }
 
-  const hasContent = state.courses.length > 0 || String(state.overallTarget ?? '').trim() !== '';
+  const hasContent = stateHasContent();
   if (state.isSample) {
     apply();
     return;
@@ -1594,16 +1821,25 @@ function applySampleDataset(confirmFirst = true) {
 
   openConfirm({
     title: '载入示例数据？',
-    message: '示例数据会覆盖当前所有课程、成绩与目标设置。如需保留当前内容，请先导出 JSON 备份。',
+    message: '示例数据会覆盖当前所有学期、课程、成绩与目标设置。如需保留当前内容，请先导出 JSON 备份。',
     confirmText: '覆盖并载入示例',
     tone: 'danger',
     onConfirm: apply,
   });
 }
 
+function stateHasContent(st = state) {
+  if (!st || !Array.isArray(st.semesters)) return false;
+  return st.semesters.some(
+    (s) =>
+      (Array.isArray(s.courses) && s.courses.length > 0) ||
+      String(s.overallTarget ?? '').trim() !== '' ||
+      s.baseline !== null
+  );
+}
+
 function handleClearAll() {
-  const hasContent =
-    state.courses.length > 0 || String(state.overallTarget ?? '').trim() !== '' || state.baseline !== null;
+  const hasContent = stateHasContent();
   if (!hasContent) {
     toast('当前没有可清空的数据', 'info');
     return;
@@ -1611,11 +1847,11 @@ function handleClearAll() {
   openConfirm({
     title: '清空全部数据？',
     message:
-      '所有课程、考核成绩、单科目标、整体目标与基准分都会被清除，此操作无法撤销。\n建议先导出 JSON 备份。',
+      '所有学期的课程、考核成绩、单科目标、整体目标与基准分都会被清除，此操作无法撤销。\n建议先导出 JSON 备份。',
     confirmText: '清空数据',
     tone: 'danger',
     onConfirm: () => {
-      applyDataset(createEmptyState(), { openIds: [] });
+      applyDataset(createState(createEmptyState()), { openIds: [] });
       toast('已清空全部数据，可以重新开始了', 'info');
     },
   });
@@ -1643,30 +1879,32 @@ function handleImportFile(event) {
       }
 
       const nextState = stateFromParsed(parsed, false);
+      const semCount = nextState.semesters.length;
+      const totalCourses = nextState.semesters.reduce((n, s) => n + s.courses.length, 0);
+      const errCount = nextState.semesters.reduce(
+        (n, s) => n + computeSummary(s.courses, { overallTarget: s.overallTarget, baseline: s.baseline }).errorCount,
+        0
+      );
+      const prefix = semCount > 1 ? `${semCount} 个学期、` : '';
+
       const proceed = () => {
         const sum = applyDataset(nextState, { focusKey: null });
         const count = sum.courses.length;
-        if (count === 0) {
+        if (totalCourses === 0) {
           toast('已导入文件，但文件里没有课程', 'warning', 4000);
-        } else if (sum.errorCount > 0) {
-          toast(`已导入 ${count} 门课程，发现 ${sum.errorCount} 处待完善，已为你标出`, 'warning', 5000);
+        } else if (errCount > 0) {
+          toast(`已导入 ${prefix}${totalCourses} 门课程，发现 ${errCount} 处待完善，已为你标出`, 'warning', 5000);
         } else {
-          toast(`已导入 ${count} 门课程`, 'success');
+          toast(`已导入 ${prefix}${totalCourses} 门课程`, 'success');
         }
       };
 
-      const hasContent =
-        state.courses.length > 0 || String(state.overallTarget ?? '').trim() !== '' || state.baseline !== null;
-      if (hasContent) {
-        const errCount = computeSummary(nextState.courses, {
-          overallTarget: nextState.overallTarget,
-          baseline: nextState.baseline,
-        }).errorCount;
+      if (stateHasContent()) {
         openConfirm({
           title: '导入并覆盖当前数据？',
-          message: `将导入《${file.name}》中的 ${nextState.courses.length} 门课程${
+          message: `将导入《${file.name}》中的 ${prefix}${totalCourses} 门课程${
             errCount > 0 ? `（其中约 ${errCount} 处需要完善）` : ''
-          }。\n当前内容会被覆盖，建议先导出备份。`,
+          }。\n当前所有学期的内容会被覆盖，建议先导出备份。`,
           confirmText: '导入并覆盖',
           tone: 'primary',
           onConfirm: proceed,
@@ -1718,6 +1956,40 @@ function exportCsv() {
   toast('已导出 CSV 成绩表，可用 Excel / WPS 打开', 'success');
 }
 
+function exportDataCsv() {
+  closeExportMenu();
+  const csv = buildDataCsv(state);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  downloadBlob(blob, `学分秤_成绩清单_${dateStamp()}.csv`);
+  toast('已导出成绩清单 CSV（含全部学期，可再次导入）', 'success');
+}
+
+const IMPORT_TEMPLATE_CSV = [
+  '\uFEFF学期,课程名称,学分,考核项,权重(%),成绩,总评,单科目标',
+  '2026 秋季学期,高等数学（上）,5,平时作业,20,88,,90',
+  '2026 秋季学期,高等数学（上）,5,期中考试,20,82,,90',
+  '2026 秋季学期,高等数学（上）,5,期末考试,60,,,90',
+  '2026 秋季学期,大学英语（三）,3,,,,85,',
+  '2025 春季学期,线性代数,3,,,,79,',
+  '',
+].join('\r\n');
+
+function downloadImportTemplate() {
+  const blob = new Blob([IMPORT_TEMPLATE_CSV], { type: 'text/csv;charset=utf-8' });
+  downloadBlob(blob, '学分秤_导入模板.csv');
+  toast('已下载导入模板：前 3 行为分项考核，后 2 行为只有总评的课程', 'success', 4200);
+}
+
+function openImportHelp() {
+  if (!els.importHelpDialog) return;
+  if (typeof els.importHelpDialog.showModal === 'function') els.importHelpDialog.showModal();
+}
+
+function closeImportHelp() {
+  if (!els.importHelpDialog) return;
+  if (typeof els.importHelpDialog.close === 'function') els.importHelpDialog.close();
+}
+
 /* 导出菜单 */
 function openExportMenu() {
   els.exportMenu.hidden = false;
@@ -1737,6 +2009,15 @@ function wireHeader() {
   els.importBtn.addEventListener('click', () => els.importFile.click());
   els.importFile.addEventListener('change', handleImportFile);
 
+  if (els.importHelpBtn) els.importHelpBtn.addEventListener('click', openImportHelp);
+  if (els.importHelpCloseBtn) els.importHelpCloseBtn.addEventListener('click', closeImportHelp);
+  if (els.downloadTemplateBtn) els.downloadTemplateBtn.addEventListener('click', downloadImportTemplate);
+  if (els.importHelpDialog) {
+    els.importHelpDialog.addEventListener('click', (event) => {
+      if (event.target === els.importHelpDialog) closeImportHelp();
+    });
+  }
+
   els.exportBtn.addEventListener('click', (event) => {
     event.stopPropagation();
     if (els.exportMenu.hidden) openExportMenu();
@@ -1746,6 +2027,7 @@ function wireHeader() {
   els.exportMenu.addEventListener('click', (event) => {
     if (event.target.closest('#exportJsonBtn')) exportJson();
     else if (event.target.closest('#exportCsvBtn')) exportCsv();
+    else if (event.target.closest('#exportDataCsvBtn')) exportDataCsv();
     else if (event.target.closest('#printBtn')) {
       closeExportMenu();
       window.setTimeout(() => window.print(), 60);
@@ -1785,19 +2067,107 @@ function handleSetBaseline() {
   toast(`已将当前均分 ${fmt2(state.baseline)} 设为基准分`, 'success');
 }
 
+function resetSemesterView() {
+  ui.filter = 'all';
+  ui.search = '';
+  ui.open = new Set();
+  ui.focusKey = null;
+  els.searchInput.value = '';
+  els.focusSelect.dataset.sig = '';
+}
+
+function switchSemester(id) {
+  if (!state.semesters.some((s) => s.id === id) || id === state.activeId) return;
+  state.activeId = id;
+  resetSemesterView();
+  syncStaticInputs();
+  refresh({ rebuild: true, save: true });
+}
+
+function nextSemesterName() {
+  const names = new Set(state.semesters.map((s) => (s.name || '').trim()));
+  let n = state.semesters.length + 1;
+  while (names.has(`第 ${n} 学期`)) n += 1;
+  return `第 ${n} 学期`;
+}
+
+function addSemester() {
+  if (state.semesters.length >= 20) {
+    toast('最多保留 20 个学期', 'warning');
+    return;
+  }
+  const sem = { id: nextId('s'), name: nextSemesterName(), overallTarget: '', baseline: null, courses: [] };
+  state.semesters.push(sem);
+  state.isSample = false;
+  state.activeId = sem.id;
+  resetSemesterView();
+  syncStaticInputs();
+  refresh({ rebuild: true, save: true });
+  toast(`已新增「${sem.name}」，现在可以录入该学期的课程`, 'success');
+  if (els.semesterInput) {
+    els.semesterInput.focus({ preventScroll: true });
+    els.semesterInput.select();
+  }
+}
+
+function requestDeleteSemester(id) {
+  if (state.semesters.length <= 1) {
+    toast('至少保留一个学期', 'warning');
+    return;
+  }
+  const target = state.semesters.find((s) => s.id === id);
+  if (!target) return;
+  const label = (target.name || '').trim() || '未命名学期';
+  openConfirm({
+    title: '删除这个学期？',
+    message: `将删除学期「${label}」及其中的 ${target.courses.length} 门课程、成绩与目标设置，此操作无法撤销。\n如需保留，请先导出 JSON 备份。`,
+    confirmText: '删除学期',
+    tone: 'danger',
+    onConfirm: () => {
+      const wasActive = state.activeId === id;
+      state.semesters = state.semesters.filter((s) => s.id !== id);
+      if (wasActive) {
+        state.activeId = state.semesters[0].id;
+        resetSemesterView();
+      }
+      state.isSample = false;
+      syncStaticInputs();
+      refresh({ rebuild: true, save: true });
+      toast(`已删除学期「${label}」`, 'info');
+    },
+  });
+}
+
 function wireSemester() {
   els.semesterInput.addEventListener('input', () => {
     state.semester = els.semesterInput.value;
     state.isSample = false;
+    renderSemesterTabs();
     persist();
   });
   els.semesterInput.addEventListener('blur', () => {
     if (!els.semesterInput.value.trim()) {
       state.semester = '我的学期';
       els.semesterInput.value = state.semester;
+      renderSemesterTabs();
       persist();
     }
   });
+  if (els.semesterTabs) {
+    els.semesterTabs.addEventListener('click', (event) => {
+      const del = event.target.closest('[data-semester-delete]');
+      if (del) {
+        requestDeleteSemester(del.dataset.semesterDelete);
+        return;
+      }
+      const sw = event.target.closest('[data-semester-switch]');
+      if (sw) {
+        switchSemester(sw.dataset.semesterSwitch);
+        return;
+      }
+      if (event.target.closest('#addSemesterBtn')) addSemester();
+    });
+  }
 }
 
 function wireInsights() {
