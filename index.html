@@ -152,17 +152,17 @@
         </div>
 
         <div class="hero-bars" aria-label="基准、当前与目标对比">
-          <div class="hero-bars-head"><span>基准 → 当前 → 目标</span><span>刻度 50–100</span></div>
+          <div class="hero-bars-head"><span id="heroBarsHeadLabel">基准 → 当前 → 目标</span><span>刻度 50–100</span></div>
           <div class="hbar" id="barBaseRow">
-            <div class="hbar-top"><span>基准分</span><strong id="barBaseValue">—</strong></div>
+            <div class="hbar-top"><span id="barBaseLabel">基准分</span><strong id="barBaseValue">—</strong></div>
             <div class="hbar-track"><div class="hbar-fill hbar-fill-base" id="barBaseFill"></div></div>
           </div>
           <div class="hbar" id="barCurRow">
-            <div class="hbar-top"><span>当前分</span><strong id="barCurValue">—</strong></div>
+            <div class="hbar-top"><span id="barCurLabel">当前分</span><strong id="barCurValue">—</strong></div>
             <div class="hbar-track"><div class="hbar-fill hbar-fill-cur" id="barCurFill"></div></div>
           </div>
           <div class="hbar" id="barTargetRow">
-            <div class="hbar-top"><span>目标分</span><strong id="barTargetValue">—</strong></div>
+            <div class="hbar-top"><span id="barTargetLabel">目标分</span><strong id="barTargetValue">—</strong></div>
             <div class="hbar-track"><div class="hbar-fill hbar-fill-target" id="barTargetFill"></div></div>
           </div>
           <p class="hero-bars-note" id="heroBarsNote"></p>
@@ -234,8 +234,14 @@
           </div>
           <p class="panel-desc">设定目标加权平均分，倒推未定考核至少要达到的水平，并判断目标是否可以实现。</p>
 
+          <div class="target-scope" id="targetScopeSwitch" role="group" aria-label="目标规划范围">
+            <button type="button" class="target-scope-btn is-active" data-target-scope="term" aria-pressed="true">当前学期</button>
+            <button type="button" class="target-scope-btn" data-target-scope="all" aria-pressed="false">全部学期</button>
+          </div>
+          <p class="target-scope-hint" id="plannerScopeHint"></p>
+
           <div class="target-row">
-            <label for="overallTargetInput">目标加权平均分</label>
+            <label for="overallTargetInput" id="targetFieldLabel">目标加权平均分</label>
             <div class="target-input-wrap">
               <input id="overallTargetInput" class="target-input" type="text" inputmode="decimal" maxlength="10" placeholder="如 85" autocomplete="off">
               <span>分</span>
@@ -296,6 +302,7 @@
           <ul class="notes-list">
             <li><b>课程总评</b> = Σ(考核权重 × 成绩) ÷ 100，权重合计须为 100%；<b>总评直录</b>课程直接以录入的最终总评计入。</li>
             <li><b>加权平均</b> = Σ(总评 × 学分) ÷ Σ已出分课程学分；待出分课程不计入当前均分。</li>
+            <li><b>整体目标</b>可在右侧选择「当前学期」或「全部学期」：选全部学期时，按 Σ(各学期已出分课程总评 × 学分) ÷ Σ学分 的总体均分规划与倒推。</li>
             <li><b>全部学期加权平均</b> = Σ(各学期已出分课程总评 × 学分) ÷ Σ学分，跨学期合并计算。</li>
             <li><b>目标倒推</b>：未定考核按 0 分锁定，反推分数向上取整；目标按显示精度四舍五入判断是否达成。</li>
             <li>内部计算不逐步截断，仅显示时保留两位小数，避免误差累积。</li>
