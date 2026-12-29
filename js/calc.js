@@ -1235,6 +1235,9 @@ export function parseImportPayload(input) {
     baseline: first.baseline,
     courses: first.courses,
     semesters: semestersParsed,
+    // 全部学期的目标（目标规划范围选“全部学期”时使用）与当前规划范围
+    allTarget: numToField(data.allTarget, 'allTarget'),
+    targetScope: data.targetScope === 'all' ? 'all' : 'term',
   };
 }
 
@@ -1297,6 +1300,8 @@ export function buildExportPayload(state) {
     semester: first.semester,
     overallTarget: first.overallTarget,
     baseline: first.baseline,
+    allTarget: toNumber(state.allTarget),
+    targetScope: state.targetScope === 'all' ? 'all' : 'term',
     courses: first.courses,
     semesters,
   };

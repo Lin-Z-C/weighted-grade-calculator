@@ -58,15 +58,19 @@ const els = {
   heroDelta: $('heroDelta'),
   baselineValue: $('baselineValue'),
   setBaselineBtn: $('setBaselineBtn'),
+  heroBarsHeadLabel: $('heroBarsHeadLabel'),
   barBaseRow: $('barBaseRow'),
   barBaseFill: $('barBaseFill'),
   barBaseValue: $('barBaseValue'),
+  barBaseLabel: $('barBaseLabel'),
   barCurRow: $('barCurRow'),
   barCurFill: $('barCurFill'),
   barCurValue: $('barCurValue'),
+  barCurLabel: $('barCurLabel'),
   barTargetRow: $('barTargetRow'),
   barTargetFill: $('barTargetFill'),
   barTargetValue: $('barTargetValue'),
+  barTargetLabel: $('barTargetLabel'),
   heroBarsNote: $('heroBarsNote'),
   statCompleted: $('statCompleted'),
   statCompletedSub: $('statCompletedSub'),
@@ -86,6 +90,9 @@ const els = {
 
   overallTargetInput: $('overallTargetInput'),
   overallTargetError: $('overallTargetError'),
+  targetScopeSwitch: $('targetScopeSwitch'),
+  targetFieldLabel: $('targetFieldLabel'),
+  plannerScopeHint: $('plannerScopeHint'),
   targetQuick: $('targetQuick'),
   plannerResult: $('plannerResult'),
   focusTool: $('focusTool'),
@@ -219,7 +226,15 @@ function createState(parsed, isSample = false) {
   if (semesters.length === 0) {
     semesters.push({ id: nextId('s'), name: '我的学期', overallTarget: '', baseline: null, courses: [] });
   }
-  return attachActiveAccessors({ version: 2, isSample, activeId: semesters[0].id, semesters });
+  return attachActiveAccessors({
+    version: 2,
+    isSample,
+    activeId: semesters[0].id,
+    semesters,
+    // 整体目标规划范围：term = 当前学期，all = 全部学期合并；allTarget 仅用于 all
+    targetScope: parsed.targetScope === 'all' ? 'all' : 'term',
+    allTarget: String(parsed.allTarget ?? ''),
+  });
 }
 
 function stateFromParsed(parsed, isSample = false) {
@@ -231,6 +246,27 @@ function getSummary() {
     overallTarget: state.overallTarget,
     baseline: state.baseline,
   });
+}
+
+/** 全部学期合并后的汇总：把各学期课程摊平后按同一口径计算，目标取 allTarget。 */
+function getAllSummary() {
+  const allCourses = state.semesters.flatMap((s) => s.courses);
+  return computeSummary(allCourses, {
+    overallTarget: state.allTarget,
+    baseline: null,
+  });
+}
+
+/** 当前正在规划的目标对应的汇总（当前学期 / 全部学期）。 */
+function getPlanSummary() {
+  return state.targetScope === 'all' ? getAllSummary() : getSummary();
+}
+
+/** 某门课程所属的学期名（用于全部学期规划时区分同名课程）。 */
+function semesterNameOfCourse(courseId) {
+  const sem = state.semesters.find((s) => s.courses.some((c) => c.id === courseId));
+  if (!sem) return '';
+  return (sem.name || '').trim() || '未命名学期';
 }
 
 /* -------------------------------------------------------------------------- */
@@ -249,7 +285,11 @@ function restoreStoredState(stateRaw) {
           courses: stateRaw.courses,
         },
       ];
-  const parsed = parseImportPayload(isMulti ? { semesters: rawSemesters } : stateRaw);
+  const parsed = parseImportPayload(
+    isMulti
+      ? { semesters: rawSemesters, allTarget: stateRaw.allTarget, targetScope: stateRaw.targetScope }
+      : stateRaw
+  );
   const next = createState(parsed, Boolean(stateRaw.isSample));
 
   let activeIndex = 0;
@@ -946,29 +986,31 @@ function setHeroBar(row, fill, valueEl, value, emptyLabel = '—') {
   valueEl.textContent = fmt2(value);
 }
 
-function heroBarsNote(summary) {
+function heroBarsNote(summary, scopeAll = false) {
   const { plan } = summary;
   const avg = summary.currentAverage;
+  const lead = scopeAll ? '全部学期：' : '';
   switch (plan.status) {
     case 'possible':
-      return `未定考核占最终成绩 <b>${fmt2(plan.remainingShare)}%</b>；若要达到目标 <b>${fmt2(plan.target)}</b>，未定考核整体需达 <b>${fmt2(plan.required)}</b> 分。`;
+      return `${lead}未定考核占最终成绩 <b>${fmt2(plan.remainingShare)}%</b>；若要达到目标 <b>${fmt2(plan.target)}</b>，未定考核整体需达 <b>${fmt2(plan.required)}</b> 分。`;
     case 'impossible':
-      return `即使未定考核全部满分，最终加权平均最高也只有 <b>${fmt2(plan.maxPossibleAvg)}</b>，低于目标 <b>${fmt2(plan.target)}</b>。`;
+      return `${lead}即使未定考核全部满分，最终加权平均最高也只有 <b>${fmt2(plan.maxPossibleAvg)}</b>，低于目标 <b>${fmt2(plan.target)}</b>。`;
     case 'secured':
-      return `已出分部分锁定分数已足够：未定考核即使全是 0 分，最终加权平均也不低于目标 <b>${fmt2(plan.target)}</b>。`;
+      return `${lead}已出分部分锁定分数已足够：未定考核即使全是 0 分，最终加权平均也不低于目标 <b>${fmt2(plan.target)}</b>。`;
     case 'achieved':
-      return `所有成绩均已出分，当前加权平均高于目标 <b>${fmt2(plan.gap)}</b> 分，目标已达成。`;
+      return `${lead}所有成绩均已出分，${scopeAll ? '全部学期加权平均' : '当前加权平均'}高于目标 <b>${fmt2(plan.gap)}</b> 分，目标已达成。`;
     case 'complete-unmet':
-      return `所有成绩均已出分，距离目标 <b>${fmt2(plan.target)}</b> 还差 <b>${fmt2(plan.gap)}</b> 分。`;
+      return `${lead}所有成绩均已出分，距离目标 <b>${fmt2(plan.target)}</b> 还差 <b>${fmt2(plan.gap)}</b> 分。`;
     case 'invalid-target':
-      return '目标分格式有误，修正后即可查看目标是否可以实现。';
+      return `${lead}目标分格式有误，修正后即可查看目标是否可以实现。`;
     case 'no-courses':
       return '添加并完善至少一门课程后，这里会显示目标规划。';
     case 'no-target':
     default:
-      return avg !== null
-        ? '还没有设定整体目标。在右侧“整体目标倒推”输入目标分，即可查看未定考核需要达到的分数。'
-        : '还没有完整成绩。完成至少一门课程后，这里会显示均分变化与目标规划。';
+      if (avg === null) return '还没有完整成绩。完成至少一门课程后，这里会显示均分变化与目标规划。';
+      return scopeAll
+        ? '还没有设定全部学期目标。在右侧“整体目标倒推”输入目标分，即可查看未定考核需要达到的分数。'
+        : '还没有设定整体目标。在右侧“整体目标倒推”输入目标分，即可查看未定考核需要达到的分数。';
   }
 }
 
@@ -992,17 +1034,20 @@ function renderSemesterTabs() {
   els.semesterTabs.innerHTML = `${tabs}<button type="button" class="sem-tab sem-tab-add" id="addSemesterBtn" title="新增一个学期并切换过去">${icon('plus')}<span>新增学期</span></button>`;
 }
 
-function updateHero(summary) {
+function updateHero(summary, viewSummary = summary, overall = computeOverall(state.semesters)) {
   const avg = summary.currentAverage;
+  const scopeAll = state.targetScope === 'all';
 
   /* 全部学期总体加权平均 */
-  const overall = computeOverall(state.semesters);
   if (els.overallAvgValue) els.overallAvgValue.textContent = overall.average !== null ? fmt2(overall.average) : '—';
   if (els.overallAvgNote) {
+    const overallTv = viewSummary.targetValidation;
+    const allTargetText =
+      scopeAll && overallTv.valid && !overallTv.empty ? ` · 目标 ${fmtTrim(overallTv.value)}` : '';
     els.overallAvgNote.textContent =
-      state.semesters.length > 1
+      (state.semesters.length > 1
         ? `共 ${state.semesters.length} 个学期 · 已出分 ${overall.completedCount} 门 · ${fmtTrim(overall.credits)} 学分`
-        : `仅当前学期 · 已出分 ${overall.completedCount} 门 · ${fmtTrim(overall.credits)} 学分`;
+        : `仅当前学期 · 已出分 ${overall.completedCount} 门 · ${fmtTrim(overall.credits)} 学分`) + allTargetText;
   }
 
   /* 大数字 */
@@ -1028,50 +1073,66 @@ function updateHero(summary) {
   els.baselineValue.textContent = summary.baseline !== null ? fmt2(summary.baseline) : '—';
   els.setBaselineBtn.disabled = avg === null;
 
-  /* 对比条 */
-  const tv = summary.targetValidation;
+  /* 对比条：目标范围选「全部学期」时，当前分改用全部学期总体均分；学期内基准条隐藏 */
+  const tv = viewSummary.targetValidation;
   const targetVal = tv.valid && !tv.empty ? tv.value : null;
-  setHeroBar(els.barBaseRow, els.barBaseFill, els.barBaseValue, summary.baseline, '—');
-  setHeroBar(els.barCurRow, els.barCurFill, els.barCurValue, avg, '—');
+  if (scopeAll) {
+    if (els.barBaseRow) els.barBaseRow.hidden = true;
+    setHeroBar(els.barCurRow, els.barCurFill, els.barCurValue, viewSummary.currentAverage, '—');
+  } else {
+    if (els.barBaseRow) els.barBaseRow.hidden = false;
+    setHeroBar(els.barBaseRow, els.barBaseFill, els.barBaseValue, summary.baseline, '—');
+    setHeroBar(els.barCurRow, els.barCurFill, els.barCurValue, avg, '—');
+  }
   setHeroBar(els.barTargetRow, els.barTargetFill, els.barTargetValue, targetVal, tv.valid ? '未设置' : '格式有误');
+  if (els.heroBarsHeadLabel) {
+    els.heroBarsHeadLabel.textContent = scopeAll ? '全部学期：当前 → 目标' : '基准 → 当前 → 目标';
+  }
+  if (els.barCurLabel) els.barCurLabel.textContent = scopeAll ? '全部学期均分' : '当前分';
+  if (els.barTargetLabel) els.barTargetLabel.textContent = scopeAll ? '总体目标' : '目标分';
 
-  const note = heroBarsNote(summary);
+  const note = heroBarsNote(viewSummary, scopeAll);
   els.heroBarsNote.innerHTML = note;
 
-  /* 关键数据 */
-  const { plan } = summary;
-  const pend = pendingStats(summary);
+  /* 关键数据：目标范围为「全部学期」时，右侧四项数据也按全部学期口径展示 */
+  const { plan } = viewSummary;
+  const statsSource = scopeAll ? viewSummary : summary;
+  const statLead = scopeAll ? '全部学期 · ' : '';
+  const pend = pendingStats(statsSource);
 
-  if (summary.courses.length === 0) {
+  if (statsSource.courses.length === 0) {
     els.statCompleted.textContent = '—';
-    els.statCompletedSub.textContent = '暂无课程';
+    els.statCompletedSub.textContent = statLead ? `${statLead}暂无课程` : '暂无课程';
   } else {
-    els.statCompleted.textContent = `${summary.completeCourses.length} / ${summary.validCourses.length}`;
+    els.statCompleted.textContent = `${statsSource.completeCourses.length} / ${statsSource.validCourses.length}`;
     els.statCompletedSub.textContent =
-      summary.invalidCount > 0
-        ? `${summary.invalidCount} 门待完善`
-        : summary.pendingCourses.length > 0
-          ? `${summary.pendingCourses.length} 门待出分`
-          : '全部已出分';
+      statLead +
+      (statsSource.invalidCount > 0
+        ? `${statsSource.invalidCount} 门待完善`
+        : statsSource.pendingCourses.length > 0
+          ? `${statsSource.pendingCourses.length} 门待出分`
+          : '全部已出分');
   }
 
-  els.statCredits.textContent = summary.totalCredits > 0 ? fmtTrim(summary.totalCredits) : '0';
+  els.statCredits.textContent = statsSource.totalCredits > 0 ? fmtTrim(statsSource.totalCredits) : '0';
   els.statCreditsSub.textContent =
-    summary.totalCredits === 0
-      ? summary.invalidCount > 0 && summary.courses.length > 0
-        ? `${summary.invalidCount} 门待完善`
+    statLead +
+    (statsSource.totalCredits === 0
+      ? statsSource.invalidCount > 0 && statsSource.courses.length > 0
+        ? `${statsSource.invalidCount} 门待完善`
         : '暂无有效学分'
-      : summary.completedCredits > 0
-        ? `已出分 ${fmtTrim(summary.completedCredits)} 学分`
-        : '尚无完整成绩';
+      : statsSource.completedCredits > 0
+        ? `已出分 ${fmtTrim(statsSource.completedCredits)} 学分`
+        : '尚无完整成绩');
 
   els.statPending.textContent = String(pend.count);
   els.statPendingSub.textContent =
-    summary.courses.length === 0
+    statLead +
+    (statsSource.courses.length === 0
       ? '暂无课程'
       : pend.count === 0
         ? '全部已出分'
-        : `占最终成绩 ${pend.share.toFixed(1)}%`;
+        : `占最终成绩 ${pend.share.toFixed(1)}%`);
 
   els.statTarget.textContent = targetVal !== null ? fmtTrim(targetVal) : '—';
   let targetSub = '未设置';
@@ -1100,7 +1161,7 @@ function updateHero(summary) {
         targetSub = '未设置';
     }
   }
-  els.statTargetSub.textContent = targetSub;
+  els.statTargetSub.textContent = `${statLead}${targetSub}`;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1163,10 +1224,12 @@ function renderPlannerResult(summary) {
       const items = plan.pendingItems
         .map((it) => {
           const pc = plan.pendingCourses.find((p) => p.courseId === it.courseId);
+          const semName = state.targetScope === 'all' ? semesterNameOfCourse(it.courseId) : '';
+          const title = semName ? `${semName} · ${it.courseName}` : it.courseName;
           const parts = [it.assessmentName, `权重 ${fmtTrim(it.weight)}%`];
           if (pc && pc.projectedTotal !== null) parts.push(`总评约 ${fmt2(pc.projectedTotal)}`);
           return `<li>
-            <div class="pending-info"><strong>${esc(it.courseName)}</strong><span>${esc(parts.join(' · '))}</span></div>
+            <div class="pending-info"><strong>${esc(title)}</strong><span>${esc(parts.join(' · '))}</span></div>
             <div class="pending-need"><span>至少</span><b>${fmt2(plan.required)}</b></div>
           </li>`;
         })
@@ -1304,13 +1367,15 @@ function syncFocus(summary, { updateOptions = true } = {}) {
   const items = plan.pendingItems || [];
   if (items.length === 0) return;
 
-  const sig = items.map((it) => it.key).join('|');
+  const scopeAll = state.targetScope === 'all';
+  const sig = `${scopeAll ? 'all' : 'term'}:${items.map((it) => it.key).join('|')}`;
   if (updateOptions && els.focusSelect.dataset.sig !== sig) {
     els.focusSelect.innerHTML = items
-      .map(
-        (it) =>
-          `<option value="${esc(it.key)}">${esc(`${it.courseName} · ${it.assessmentName}（${fmtTrim(it.weight)}%）`)}</option>`
-      )
+      .map((it) => {
+        const semName = scopeAll ? semesterNameOfCourse(it.courseId) : '';
+        const prefix = semName ? `${semName} · ` : '';
+        return `<option value="${esc(it.key)}">${esc(`${prefix}${it.courseName} · ${it.assessmentName}（${fmtTrim(it.weight)}%）`)}</option>`;
+      })
       .join('');
     els.focusSelect.dataset.sig = sig;
   }
@@ -1340,7 +1405,30 @@ function syncFocus(summary, { updateOptions = true } = {}) {
   els.focusResult.innerHTML = renderFocusResult(res, summary, single);
 }
 
-function updatePlanner(summary) {
+function setPlannerScopeUi(overall) {
+  const scopeAll = state.targetScope === 'all';
+  if (els.targetScopeSwitch) {
+    $$('button[data-target-scope]', els.targetScopeSwitch).forEach((btn) => {
+      const active = btn.dataset.targetScope === state.targetScope;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+  if (els.targetFieldLabel) {
+    els.targetFieldLabel.textContent = scopeAll ? '全部学期目标加权平均分' : '目标加权平均分';
+  }
+  if (els.plannerScopeHint) {
+    const n = state.semesters.length;
+    const avgText = overall && overall.average !== null ? fmt2(overall.average) : '—';
+    els.plannerScopeHint.textContent = scopeAll
+      ? `按全部 ${n} 个学期合并规划（当前全部学期加权平均 ${avgText}），可汇总倒推各学期未定考核所需分数。`
+      : `按当前学期「${state.semester || '未命名学期'}」规划；若想按全部学期总体均分设定目标，请切换到「全部学期」。`;
+  }
+}
+
+function updatePlanner(summary, overall = computeOverall(state.semesters)) {
+  setPlannerScopeUi(overall);
+
   const tv = summary.targetValidation;
   const wrap = els.overallTargetInput.closest('.target-input-wrap');
   if (wrap) wrap.classList.toggle('is-invalid', !tv.valid);
@@ -1414,14 +1502,18 @@ function refresh({ rebuild = false, save = true } = {}) {
     summary = getSummary();
   }
 
+  const allSummary = getAllSummary();
+  const viewSummary = state.targetScope === 'all' ? allSummary : summary;
+  const overall = computeOverall(state.semesters);
+
   if (rebuild) renderCourseList(summary);
   syncCourseCards(summary);
   renderFilterChips(summary);
   updateCourseCount(summary);
   renderSemesterTabs();
-  updateHero(summary);
+  updateHero(summary, viewSummary, overall);
   updateGlobalAlert(summary);
-  updatePlanner(summary);
+  updatePlanner(viewSummary, overall);
   updateLevers(summary);
 
   if (save) persist();
@@ -1435,7 +1527,7 @@ function refresh({ rebuild = false, save = true } = {}) {
 
 function syncStaticInputs() {
   els.semesterInput.value = state.semester;
-  els.overallTargetInput.value = state.overallTarget;
+  els.overallTargetInput.value = state.targetScope === 'all' ? state.allTarget : state.overallTarget;
   els.searchInput.value = ui.search;
   els.assumptionInput.value = ui.assumption;
   els.focusSelect.dataset.sig = '';
@@ -1764,8 +1856,18 @@ function handleCourseListClick(event) {
 /* -------------------------------------------------------------------------- */
 
 function setOverallTarget(value) {
-  state.overallTarget = value;
+  if (state.targetScope === 'all') state.allTarget = value;
+  else state.overallTarget = value;
   state.isSample = false;
+  refresh({ rebuild: false, save: true });
+}
+
+function setTargetScope(scope) {
+  const next = scope === 'all' ? 'all' : 'term';
+  if (state.targetScope === next) return;
+  state.targetScope = next;
+  state.isSample = false;
+  syncStaticInputs();
   refresh({ rebuild: false, save: true });
 }
 
@@ -1781,6 +1883,14 @@ function wirePlanner() {
   els.overallTargetInput.addEventListener('input', () => {
     setOverallTarget(els.overallTargetInput.value);
   });
+
+  if (els.targetScopeSwitch) {
+    els.targetScopeSwitch.addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-target-scope]');
+      if (!btn) return;
+      setTargetScope(btn.dataset.targetScope);
+    });
+  }
 
   els.targetQuick.addEventListener('click', handlePresetClick);
 
@@ -1831,6 +1941,7 @@ function applySampleDataset(confirmFirst = true) {
 
 function stateHasContent(st = state) {
   if (!st || !Array.isArray(st.semesters)) return false;
+  if (st.targetScope === 'all' && String(st.allTarget ?? '').trim() !== '') return true;
   return st.semesters.some(
     (s) =>
       (Array.isArray(s.courses) && s.courses.length > 0) ||
